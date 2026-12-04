@@ -4,6 +4,7 @@ const Levels := preload("res://game/levels.gd")
 const World := preload("res://game/world.gd")
 const BRAND := preload("res://assets/brand/ember.png")
 const PIXEL := preload("res://assets/fonts/PixelOperator8-Bold.ttf")
+const PIXEL_REGULAR := preload("res://assets/fonts/PixelOperator8.ttf")
 const LOCAL_FONT := preload("res://assets/fonts/EmberSans.otf")
 const MUSIC := preload("res://assets/music/time_for_adventure.mp3")
 const SOUNDS := {
@@ -22,6 +23,8 @@ const NIGHT := Color("#121d31")
 const PANEL := Color("#111b2dec")
 const SAVE_PATH := "user://ember-knight.cfg"
 const COIN_RECORD_KEY := "coin_records_redesigned_maps"
+const ZONES_PER_PAGE := 4
+const STAGES_PER_PAGE := ZONES_PER_PAGE * Levels.STAGES_PER_ZONE
 const HINTS := {
 	0: ["A / D 或方向键移动　　按住空格跳得更高", "A / D or arrows to move     Hold Space to jump higher"],
 	1: ["接近边缘再跳，收集金币，点亮终点信标。", "Jump near the edge, gather coins, and reach the beacon."],
@@ -29,6 +32,8 @@ const HINTS := {
 	5: ["跳过尖刺。点亮青色信标可在此处重生。", "Jump over spikes. Light the teal beacon to set a checkpoint."],
 	9: ["紫色史莱姆也会跳。等它落地再踩。", "Purple slimes jump too. Wait for them to land."],
 	10: ["等平台靠近再跳上去，搭到对岸附近再起跳。", "Jump onto the platform as it approaches, then ride it across."],
+	20: ["触碰带符号的方块，可取出里面的金币。", "Touch symbol blocks to collect the coins inside."],
+	25: ["水果恢复一点生命，药水恢复两点。", "Fruit restores one heart. Potions restore two."],
 }
 
 var world: Node2D
@@ -40,6 +45,7 @@ var mode := "home"
 var language := 0
 var unlocked := 0
 var stage_index := 0
+var level_page := 0
 var best := {}
 var sound_on := true
 var has_touch := false
@@ -62,11 +68,13 @@ func _ready() -> void:
 	_register_joy_button("ui_cancel", JOY_BUTTON_B)
 	InputMap.add_action("pause_game")
 	_register_joy_button("pause_game", JOY_BUTTON_START)
+	_register_action("previous_stage_page", [KEY_PAGEUP])
+	_register_action("next_stage_page", [KEY_PAGEDOWN])
+	_register_joy_button("previous_stage_page", JOY_BUTTON_LEFT_SHOULDER)
+	_register_joy_button("next_stage_page", JOY_BUTTON_RIGHT_SHOULDER)
 	using_gamepad = OS.has_feature("steamos") or not Input.get_connected_joypads().is_empty()
 	if OS.has_feature("web"):
 		has_touch = bool(JavaScriptBridge.eval("matchMedia('(pointer: coarse)').matches"))
-	if OS.has_feature("steamos") and DisplayServer.get_name() != "headless":
-		DisplayServer.window_set_mode(DisplayServer.WINDOW_MODE_FULLSCREEN)
 	_load_save()
 	world = World.new()
 	add_child(world)
@@ -123,7 +131,10 @@ func _input(event: InputEvent) -> void:
 func _unhandled_input(event: InputEvent) -> void:
 	var cancel := event.is_action_pressed("ui_cancel")
 	var pause := event.is_action_pressed("pause_game")
-	if cancel or pause:
+	if mode == "levels" and (event.is_action_pressed("previous_stage_page") or event.is_action_pressed("next_stage_page")):
+		_set_level_page(level_page + (1 if event.is_action_pressed("next_stage_page") else -1))
+		get_viewport().set_input_as_handled()
+	elif cancel or pause:
 		if mode == "play":
 			_pause()
 		elif mode == "pause":
@@ -165,6 +176,10 @@ func _load_save() -> void:
 	var records: Variant = config.get_value("progress", COIN_RECORD_KEY, {})
 	if records is Dictionary:
 		best = records
+	var original_final := Levels.FIRST_STAGES.size() - 1
+	var legacy: Variant = config.get_value("progress", "best", {})
+	if unlocked == original_final and (best.has(original_final) or (legacy is Dictionary and legacy.has(original_final))):
+		unlocked = original_final + 1
 
 func _save() -> void:
 	var config := ConfigFile.new()
@@ -191,6 +206,13 @@ func _home() -> void:
 
 func _show_levels() -> void:
 	mode = "levels"
+	level_page = floori(float(unlocked) / STAGES_PER_PAGE)
+	_render()
+
+func _set_level_page(page: int) -> void:
+	if page < 0 or page >= ceili(float(Levels.STAGES.size()) / STAGES_PER_PAGE) or page == level_page:
+		return
+	level_page = page
 	_render()
 
 func _start_stage(index: int) -> void:
@@ -283,7 +305,7 @@ func _home_screen() -> void:
 	icon.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	_place(icon, Rect2(61, 62, 56, 56))
 	_label(_say("星火骑士", "EMBER KNIGHT"), Rect2(62, 125, 427, 65), 46 if language == 0 else 39, PAPER)
-	_label(_say("穿过四片险境，点亮二十座信标。", "Relight twenty beacons across four wilds."),
+	_label(_say("穿越八个区域，点亮 %d 座信标。", "Relight %d beacons across eight regions.") % Levels.STAGES.size(),
 		Rect2(65, 197, 424, 39), 19, MOSS)
 	_box(Rect2(65, 254, 426, 1), Color("#5b776f"))
 	var play := _button(_say("继续 · 第 %02d 关" % (unlocked + 1), "Continue · Stage %02d" % (unlocked + 1)) if unlocked > 0 else _say("开始冒险", "Start Adventure"),
@@ -303,14 +325,16 @@ func _home_screen() -> void:
 func _level_screen() -> void:
 	_box(Rect2(34, 26, 892, 484), PANEL, Color("#527675"), 13)
 	_label(_say("选择关卡", "Stage Select"), Rect2(60, 46, 345, 49), 32, PAPER)
-	for column in 4:
+	var start_zone := level_page * ZONES_PER_PAGE
+	for column in mini(ZONES_PER_PAGE, Levels.ZONES.size() - start_zone):
 		var x := 60.0 + column * 211.0
-		var zone: String = Levels.ZONES[column][language]
-		var zone_color := Color(World.PALETTES[column][6])
+		var group := start_zone + column
+		var zone: String = Levels.ZONES[group][language]
+		var zone_color := Color(World.PALETTES[group][6])
 		_label(zone, Rect2(x, 104, 182, 37), 21, zone_color)
 		_box(Rect2(x, 142, 190, 1), zone_color.darkened(0.45))
-		for row in 5:
-			var index := column * 5 + row
+		for row in Levels.STAGES_PER_ZONE:
+			var index := group * Levels.STAGES_PER_ZONE + row
 			var title: String = Levels.STAGES[index].name[language]
 			var locked := index > unlocked
 			var caption := "%02d  %s" % [index + 1, title]
@@ -319,6 +343,18 @@ func _level_screen() -> void:
 				button.tooltip_text = _say("金币纪录 %d", "Coin record %d") % int(best[index])
 			elif locked:
 				button.tooltip_text = _say("通关上一关解锁", "Clear the previous stage to unlock")
+	var page_count := ceili(float(Levels.STAGES.size()) / STAGES_PER_PAGE)
+	var has_playable_stage := first_button != null
+	for page in page_count:
+		var first := page * STAGES_PER_PAGE + 1
+		var last := mini(Levels.STAGES.size(), first + STAGES_PER_PAGE - 1)
+		var tab := _button("%02d-%02d" % [first, last], Rect2(324 + page * 156, 432, 144, 49),
+			_set_level_page.bind(page), level_page == page, false, 14)
+		tab.add_theme_font_override("font", PIXEL_REGULAR)
+		if not has_playable_stage and page == level_page:
+			first_button = tab
+	if using_gamepad:
+		_label("LB / RB", Rect2(661, 432, 200, 49), 16, MUTED)
 	_button(_say("返回标题", "Back"), Rect2(60, 432, 190, 49), _home)
 	_options(625, 45)
 
@@ -331,7 +367,7 @@ func _play_screen() -> void:
 	_box(Rect2(23, 18, 914, 67), PANEL, Color("#5d767d"), 10)
 	var zone: String = Levels.ZONES[world.stage.zone][language]
 	var title: String = world.stage.name[language]
-	var counter := _label("%02d/20" % (stage_index + 1), Rect2(43, 25, 74, 22), 12, GOLD)
+	var counter := _label("%02d/%02d" % [stage_index + 1, Levels.STAGES.size()], Rect2(43, 25, 74, 22), 12, GOLD)
 	counter.add_theme_font_override("font", PIXEL)
 	_label(zone, Rect2(118, 24, 230, 22), 14, MOSS)
 	_label(title, Rect2(42, 46, 305, 31), 23, PAPER)
@@ -359,7 +395,7 @@ func _play_screen() -> void:
 func _refresh_hud() -> void:
 	if not is_instance_valid(hud):
 		return
-	hud.text = _say("生命 %d/3   金币 %d/%d", "HP %d/3   Coins %d/%d") % [world.health, world.collected, world.stage.coins.size()]
+	hud.text = _say("生命 %d/3   金币 %d/%d", "HP %d/3   Coins %d/%d") % [world.health, world.collected, world.stage.coin_total]
 	if world.checkpoint_lit:
 		hud.text += _say("   · 已存点", "   · Saved")
 
@@ -389,7 +425,7 @@ func _modal_screen() -> void:
 	header.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 	var description := _say("第 %02d 关 · %s", "Stage %02d · %s") % [stage_index + 1, world.stage.name[language]]
 	if finished:
-		description = _say("金币 %d / %d   ·   失误 %d", "Coins %d / %d   ·   Falls %d") % [world.collected, world.stage.coins.size(), world.falls]
+		description = _say("金币 %d / %d   ·   失误 %d", "Coins %d / %d   ·   Falls %d") % [world.collected, world.stage.coin_total, world.falls]
 	var note := _label(description, Rect2(267, 205, 426, 38), 19, MOSS)
 	note.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 	if finished and final_stage:

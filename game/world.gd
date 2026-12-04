@@ -9,7 +9,8 @@ const JUMP := 530.0
 const GRAVITY := 1270.0
 const TILE_SIZE := 32
 const FLUID_SURFACE := 496.0
-const TILE := preload("res://assets/sprites/world_tileset.png")
+const Atlas := preload("res://game/atlas.gd")
+const TILE := Atlas.TEXTURE
 const PLATFORM := preload("res://assets/sprites/platforms.png")
 const KNIGHT := preload("res://assets/sprites/knight.png")
 const COIN := preload("res://assets/sprites/coin.png")
@@ -21,9 +22,13 @@ const PALETTES := [
 	["#191b39","#54466c","#e9acf3","#4a3a62","#382c53","#282744","#86c9e2"],
 	["#203054","#6d8fa1","#fff0a9","#5a7f96","#405f7e","#30506a","#f1c67f"],
 	["#291f3c","#925064","#ffd089","#63394f","#4d2b47","#39243d","#fa946d"],
+	["#193643","#78947d","#fbe0a2","#4f7371","#3f6764","#315552","#bce591"],
+	["#372b49","#a97769","#ffe2aa","#9b6d64","#805960","#654657","#f7bd78"],
+	["#1d3256","#739cb0","#e2f1fb","#597d9c","#466282","#354e71","#a9e2fb"],
+	["#321d47","#985174","#ffe3a0","#744164","#633653","#49294b","#f3a3cb"],
 ]
-const GROUND_COLS := [0, 2, 6, 4]
-const TOP_PLATFORM_ROWS := [0, 1, 3, 2]
+const SKY_KINDS := [0, 1, 2, 3, 0, 0, 2, 3]
+const TOP_PLATFORM_ROWS := [0, 1, 3, 2, 0, 1, 3, 2]
 
 var stage: Dictionary
 var active := false
@@ -44,10 +49,16 @@ var riding := -1
 var coyote := 0.0
 var buffered := 0.0
 var invincible := 0.0
+var hurt_flash := 0.0
+var roll_time := 0.0
+var defeat_time := 0.0
+var defeat_position := Vector2.ZERO
 var loose_coins: Array
+var caches: Array
 var fruit: Array
 var slimes: Array
 var particles: Array = []
+var defeated_slimes: Array = []
 
 func load_stage(layout: Dictionary, preview := false) -> void:
 	stage = layout
@@ -69,10 +80,15 @@ func load_stage(layout: Dictionary, preview := false) -> void:
 	coyote = 0.0
 	buffered = 0.0
 	invincible = 0.0
+	hurt_flash = 0.0
+	roll_time = 0.0
+	defeat_time = 0.0
 	loose_coins = stage.coins.duplicate()
+	caches = stage.caches.duplicate()
 	fruit = stage.fruit.duplicate()
 	slimes = stage.slimes.duplicate()
 	particles.clear()
+	defeated_slimes.clear()
 	queue_redraw()
 	changed.emit()
 
@@ -90,6 +106,9 @@ func _step(delta: float, direction: float, jump_pressed: bool, jump_released: bo
 		return
 	_update_particles(delta)
 	invincible = maxf(0.0, invincible - delta)
+	hurt_flash = maxf(0.0, hurt_flash - delta)
+	roll_time = maxf(0.0, roll_time - delta)
+	defeat_time = maxf(0.0, defeat_time - delta)
 	if direction != 0:
 		facing = signf(direction)
 	velocity.x = move_toward(velocity.x, direction * RUN, (2400.0 if on_floor else 1750.0) * delta)
@@ -187,11 +206,18 @@ func _interact(before: Vector2) -> void:
 			_burst(coin, Color("#ffd17a"))
 			sound_requested.emit("coin")
 			changed.emit()
-	for berry: Vector2 in fruit.duplicate():
-		if center.distance_squared_to(berry) < 31.0 * 31.0:
-			fruit.erase(berry)
-			health = mini(3, health + 1)
-			_burst(berry, Color("#9aeb97"))
+	for cache: Dictionary in caches.duplicate():
+		if center.distance_squared_to(cache.at) < 33.0 * 33.0:
+			caches.erase(cache)
+			collected += 1
+			_burst(cache.at, Color("#ffd17a"))
+			sound_requested.emit("coin")
+			changed.emit()
+	for pickup: Dictionary in fruit.duplicate():
+		if health < 3 and center.distance_squared_to(pickup.at) < 31.0 * 31.0:
+			fruit.erase(pickup)
+			health = mini(3, health + (2 if pickup.potion else 1))
+			_burst(pickup.at, Color("#8fd9f4") if pickup.potion else Color("#9aeb97"))
 			sound_requested.emit("heal")
 			changed.emit()
 
@@ -210,9 +236,11 @@ func _interact(before: Vector2) -> void:
 			continue
 		if velocity.y > 0.0 and before.y <= head + 6.0 and feet.y >= head:
 			slimes.erase(slime)
+			defeated_slimes.append({"at": target, "purple": slime.purple, "life": 0.32})
 			feet.y = head
 			velocity.y = -340.0
 			on_floor = false
+			roll_time = 0.40
 			_burst(target - Vector2(0, 13), Color("#bce08b") if not slime.purple else Color("#ed9bd5"))
 			sound_requested.emit("stomp")
 		elif body.intersects(Rect2(target - Vector2(14, 21), Vector2(28, 21))):
@@ -238,6 +266,7 @@ func _hurt(hazard_x: float) -> void:
 		_recover()
 	else:
 		invincible = 1.05
+		hurt_flash = 0.28
 		velocity = Vector2((-215.0 if feet.x < hazard_x else 215.0), -315.0)
 		on_floor = false
 		riding = -1
@@ -247,6 +276,10 @@ func _hurt(hazard_x: float) -> void:
 func _recover() -> void:
 	falls += 1
 	health = 3
+	defeat_position = feet
+	defeat_time = 0.40
+	hurt_flash = 0.0
+	roll_time = 0.0
 	feet = rest_spot
 	camera_x = _camera_x_target()
 	camera_y = _camera_y_target()
@@ -284,6 +317,10 @@ func _update_particles(delta: float) -> void:
 			continue
 		item.pos += item.vel * delta
 		item.vel.y += delta * 130.0
+	for slime: Dictionary in defeated_slimes.duplicate():
+		slime.life -= delta
+		if slime.life <= 0.0:
+			defeated_slimes.erase(slime)
 
 func _draw() -> void:
 	if stage.is_empty():
@@ -292,11 +329,18 @@ func _draw() -> void:
 	_draw_sky(palette)
 	draw_set_transform(_camera_offset())
 	var visible_area := Rect2(Vector2(camera_x, camera_y), Vector2(960, 540)).grow(64)
+	for cascade: Dictionary in stage.cascades:
+		var area := Rect2(cascade.origin, Vector2(cascade.width * TILE_SIZE, 7 * TILE_SIZE))
+		if visible_area.intersects(area):
+			Atlas.draw_cascade(self, cascade, reduced_time)
 	if not stage.liquid.is_empty() and visible_area.end.y >= FLUID_SURFACE:
 		_draw_liquid()
 	for prop: Dictionary in stage.props:
 		if visible_area.grow(100).has_point(prop.at):
-			_draw_prop(prop)
+			if Atlas.MOTIFS.has(prop.kind):
+				Atlas.draw_motif(self, prop.kind, prop.at)
+			else:
+				_draw_prop(prop)
 	for land: Rect2 in stage.land:
 		if visible_area.intersects(land):
 			_draw_terrain(land)
@@ -321,27 +365,47 @@ func _draw() -> void:
 		if not showcase and visible_area.has_point(coin):
 			var frame := int(reduced_time * 11.0 + coin.x * 0.02) % 12
 			_sprite(COIN, Vector2(frame, 0), 16, Rect2(coin - Vector2(16, 16), Vector2(32, 32)))
-	for berry: Vector2 in fruit:
-		_sprite(FRUIT, Vector2(0, 2), 16, Rect2(berry - Vector2(16, 16), Vector2(32, 32)))
+	for cache: Dictionary in caches:
+		if visible_area.has_point(cache.at):
+			Atlas.draw_tile(self, cache.cell, Rect2(cache.at - Vector2(17, 17), Vector2(34, 34)))
+	for pickup: Dictionary in fruit:
+		if visible_area.has_point(pickup.at):
+			_sprite(TILE if pickup.potion else FRUIT, pickup.cell, 16,
+				Rect2(pickup.at - Vector2(17, 17), Vector2(34, 34)))
 	for slime: Dictionary in slimes:
 		var origin := _slime_position(slime)
+		if not visible_area.has_point(origin):
+			continue
 		var frame := int(reduced_time * (9.0 if slime.purple else 6.0)) % 4
-		_sprite(PURPLE if slime.purple else GREEN, Vector2(frame, 1 if slime.purple else 0), 24,
+		var animation_row := 1 if (slime.purple and origin.y < slime.at.y - 3.0) or (not slime.purple and absf(origin.x - feet.x) < 170.0) else 0
+		_sprite(PURPLE if slime.purple else GREEN, Vector2(frame, animation_row), 24,
 			Rect2(origin - Vector2(24, 48), Vector2(48, 48)))
+	for slime: Dictionary in defeated_slimes:
+		var frame := clampi(3 - floori(slime.life * 12.5), 0, 3)
+		_sprite(PURPLE if slime.purple else GREEN, Vector2(frame, 2), 24,
+			Rect2(slime.at - Vector2(24, 48), Vector2(48, 48)), Color(1, 1, 1, minf(1.0, slime.life * 7.0)))
 	for item: Dictionary in particles:
 		var tint: Color = item.color
 		tint.a = minf(1.0, item.life * 4.0)
 		draw_rect(Rect2(item.pos.round(), Vector2(4, 4)), tint)
-	if invincible <= 0.0 or int(reduced_time * 18.0) % 2 == 0:
+	if defeat_time > 0.0:
+		var frame := clampi(3 - floori(defeat_time * 10.0), 0, 3)
+		_sprite(KNIGHT, Vector2(frame, 7), 32,
+			Rect2(defeat_position - Vector2(39, 68.5), Vector2(78, 78)), Color(1, 1, 1, minf(1.0, defeat_time * 4.0)))
+	if hurt_flash > 0.0 or invincible <= 0.0 or int(reduced_time * 18.0) % 2 == 0:
 		_draw_knight()
 
 func _draw_knight() -> void:
 	var running := absf(velocity.x) > 24.0
-	var cell := Vector2(int(reduced_time * 5.0) % 5, 0)
-	if not on_floor:
+	var cell := Vector2(int(reduced_time * 5.0) % 4, 0)
+	if hurt_flash > 0.0:
+		cell = Vector2(clampi(3 - floori(hurt_flash * 14.3), 0, 3), 6)
+	elif roll_time > 0.0:
+		cell = Vector2(clampi(7 - floori(roll_time * 20.0), 0, 7), 5)
+	elif not on_floor:
 		cell = Vector2(4, 2)
 	elif running:
-		cell = Vector2(int(reduced_time * 13.0) % 8, 2)
+		cell = Vector2(int(reduced_time * 13.0) % 8, 2 if absf(velocity.x) > 150.0 else 3)
 	var sprite_scale := 3.0 if showcase else 2.45
 	var size_on_screen := 32.0 * sprite_scale
 	var origin := feet.round() - Vector2(size_on_screen * 0.5, 28.0 * sprite_scale)
@@ -354,15 +418,16 @@ func _camera_offset() -> Vector2:
 	return -Vector2(roundf(camera_x), roundf(camera_y))
 
 func _draw_sky(palette: Array) -> void:
+	var sky_kind: int = SKY_KINDS[stage.zone]
 	var sky_top := Color(palette[0])
 	var sky_bottom := Color(palette[1])
 	for band in 30:
 		draw_rect(Rect2(0, band * 18.0, 960, 18.5), sky_top.lerp(sky_bottom, band / 29.0))
 	var sun := Vector2(765 - camera_x * 0.025, 144 if showcase else 110)
-	if stage.zone != 1:
+	if sky_kind != 1:
 		draw_circle(sun, 69 if showcase else 41, Color(palette[2]).darkened(0.22), true, -1, true)
 		draw_circle(sun, 62 if showcase else 36, Color(palette[2]), true, -1, true)
-		if stage.zone == 3:
+		if sky_kind == 3:
 			draw_circle(sun + Vector2(9, -8), 29, sky_top, true, -1, true)
 	for i in 30:
 		var x := fposmod(i * 227.3 - camera_x * 0.09, 1030.0)
@@ -383,9 +448,9 @@ func _draw_sky(palette: Array) -> void:
 				Vector2(x + spacing * 0.33, y + 48), Vector2(x + spacing * 0.52, y), Vector2(x + spacing * 0.69, y),
 				Vector2(x + spacing * 0.87, y + 55), Vector2(x + spacing + 1, y + 73), Vector2(x + spacing + 1, 540)])
 			draw_colored_polygon(ridge, Color(palette[3 + layer]))
-			if layer == 1 and stage.zone != 2:
+			if layer == 1 and sky_kind != 2:
 				_draw_ruin(Vector2(x + 52, y + 66), Color(palette[4]).darkened(0.16), pattern)
-	if stage.zone == 1:
+	if sky_kind == 1:
 		for i in 13:
 			var x := fposmod(i * 171.0 - camera_x * 0.13, 1080.0) - 62.0
 			var depth := float(posmod(i * 37, 95)) + 71.0
@@ -395,7 +460,7 @@ func _draw_sky(palette: Array) -> void:
 			if i % 2 == 0:
 				var glint := Vector2(x + 59, depth + 9)
 				draw_rect(Rect2(glint, Vector2(3, 8)), Color("#8dcce078"))
-	elif stage.zone == 2:
+	elif sky_kind == 2:
 		for i in 8:
 			var x := fposmod(i * 173.0 + reduced_time * 7.0 - camera_x * 0.18, 1120.0) - 135.0
 			var y := 133.0 + fposmod(i * 67.0, 190.0)
@@ -403,7 +468,7 @@ func _draw_sky(palette: Array) -> void:
 			draw_rect(Rect2(x + 14, y - 7, 75, 7), mist)
 			draw_rect(Rect2(x, y, 124, 7), mist)
 			draw_rect(Rect2(x + 29, y + 7, 67, 5), mist)
-	elif stage.zone == 3:
+	elif sky_kind == 3:
 		for i in 10:
 			var x := fposmod(i * 134.0 - camera_x * 0.23, 1060.0) - 70.0
 			var height := float(posmod(i * 43, 144)) + 106.0
@@ -427,17 +492,17 @@ func _draw_terrain(land: Rect2) -> void:
 	var last := mini(int(land.size.x / TILE_SIZE), first + 34)
 	var top_row := maxi(0, floori((camera_y - land.position.y) / TILE_SIZE) - 1)
 	var bottom_row := mini(ceili(land.size.y / TILE_SIZE), ceili((camera_y + 540.0 - land.position.y) / TILE_SIZE))
-	var col: int = GROUND_COLS[stage.zone]
+	var columns: Array = Atlas.GROUND_COLUMNS[stage.zone]
 	for i in range(first, last):
 		var x := land.position.x + i * TILE_SIZE
 		for row in range(top_row, bottom_row):
 			var tile := Rect2(x, land.position.y + row * TILE_SIZE, TILE_SIZE, TILE_SIZE)
+			var col: int = columns[1] if (i + row * 3) % 7 == 0 else columns[0]
 			if row == 0:
-				_sprite(TILE, Vector2(col, 0), 16, tile)
+				Atlas.draw_tile(self, Vector2(col, 0), tile)
 			else:
 				var tint := Color.WHITE.darkened(minf(0.75, 0.20 + row * 0.11))
-				var variant := col + 1 if stage.zone != 2 and (i + row * 3) % 7 == 0 else col
-				_sprite(TILE, Vector2(variant, 1), 16, tile, tint)
+				Atlas.draw_tile(self, Vector2(col, 1), tile, tint)
 		if top_row == 0 and i > 0 and i < int(land.size.x / TILE_SIZE) - 1 and (i * 7 + int(land.position.x / TILE_SIZE)) % 19 == 0:
 			var prop := Vector2(5, 5) if stage.zone != 0 else Vector2(1, 6)
 			_sprite(TILE, prop, 16, Rect2(x + 8, land.position.y - 20, 20, 20), Color(1, 1, 1, 0.65))
@@ -452,41 +517,30 @@ func _draw_deck(deck: Rect2, material: String) -> void:
 			for i in int(width / TILE_SIZE):
 				_sprite(PLATFORM, Vector2(i % 3, 0), 16, Rect2(x + i * TILE_SIZE, y, TILE_SIZE, TILE_SIZE))
 			draw_rect(Rect2(x + width * 0.5 - 6, y + 14, 12, 12), Color("#3e664e"))
-		"stone":
-			var col: int = GROUND_COLS[stage.zone]
+		"stone", "snow":
+			var col: int = 7 if material == "snow" else Atlas.GROUND_COLUMNS[stage.zone][0]
 			for i in int(width / TILE_SIZE):
 				_sprite(TILE, Vector2(col, 0), 16, Rect2(x + i * TILE_SIZE, y, TILE_SIZE, 17), Color("#ded6ce"))
 			draw_rect(Rect2(x + 5, y + 15, width - 10, 5), Color("#423951"))
-		"wood", "rope":
-			var suspended := material == "rope"
-			draw_rect(Rect2(x, y, width, 14), Color("#92664d") if suspended else Color("#80624b"))
+		"wood":
+			draw_rect(Rect2(x, y, width, 14), Color("#80624b"))
 			draw_rect(Rect2(x, y, width, 3), Color("#efbd82"))
 			for rung in int(width / 16.0):
 				draw_rect(Rect2(x + rung * 16.0 + 13, y + 3, 2, 9), Color("#574754"))
-			if suspended:
-				draw_line(Vector2(x, y + 13), Vector2(x + width * 0.5, y + 37), Color("#574659"), 3)
-				draw_line(Vector2(x + width * 0.5, y + 37), Vector2(x + width, y + 13), Color("#574659"), 3)
-				for post in [x + 4, x + width - 8]:
-					draw_rect(Rect2(post, y - 16, 4, 25), Color("#c69d7b"))
+		"rope", "rope_moss", "rope_sand", "rope_ash":
+			Atlas.draw_rope(self, deck, material, stage.zone)
 		"beam":
-			var rim := Color("#9fcbd7") if stage.zone == 2 else Color("#dd987b")
-			draw_rect(Rect2(x, y, width, 13), Color("#4d576e") if stage.zone == 2 else Color("#694253"))
+			var cool: bool = SKY_KINDS[stage.zone] == 2
+			var rim := Color("#9fcbd7") if cool else Color("#dd987b")
+			draw_rect(Rect2(x, y, width, 13), Color("#4d576e") if cool else Color("#694253"))
 			draw_rect(Rect2(x, y, width, 3), rim)
 			for i in int(width / TILE_SIZE):
 				draw_rect(Rect2(x + i * TILE_SIZE + 9, y + 6, 4, 4), rim.darkened(0.13))
 				draw_line(Vector2(x + i * TILE_SIZE + 24, y + 12), Vector2(x + i * TILE_SIZE + 30, y + 21), rim.darkened(0.55), 3.0)
 
 func _draw_liquid() -> void:
-	var lava: bool = stage.liquid == "lava"
-	var tint := Color("#e86b55") if lava else Color("#4b98ad")
-	var x := floorf(camera_x / 16.0) * 16.0 - 16.0
-	draw_rect(Rect2(x, FLUID_SURFACE, 1000, 140), tint.darkened(0.37))
-	draw_rect(Rect2(x, FLUID_SURFACE + 9, 1000, 130), tint.darkened(0.56))
-	for i in range(64):
-		var crest := sin((x / 16.0 + i) * 1.6 + reduced_time * (3.8 if lava else 2.2)) * 3.0
-		draw_rect(Rect2(x + i * 16, FLUID_SURFACE + crest, 16, 5), tint)
-		if i % 4 == 0:
-			draw_rect(Rect2(x + i * 16, FLUID_SURFACE + 13 + crest, 18, 3), tint.darkened(0.12))
+	var x := floorf(camera_x / 32.0) * 32.0 - 32.0
+	Atlas.draw_pool(self, stage.liquid, x, FLUID_SURFACE, reduced_time)
 
 func _draw_prop(prop: Dictionary) -> void:
 	var at: Vector2 = prop.at

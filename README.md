@@ -1,6 +1,6 @@
 # 星火骑士 · Ember Knight
 
-《星火骑士》是一款原创像素横版平台游戏。穿越苔原、幽洞、风岭和烬塔，点亮 20 座信标。20 张地图各有独立地形和路线，包括树冠分岔、竖井攀爬、峡谷吊桥、熔岩石柱和反向穿越。各关布局见 [PLAN.md](PLAN.md)。
+《星火骑士》是一款原创像素横版平台游戏。穿过八个区域，点亮 40 座信标。每张地图都有独立路线，包括树冠分岔、竖井攀爬、峡谷吊桥、熔岩石柱和反向穿越。第 21–40 关开放花果谷、琥珀洲、霜镜湖和虹火遗迹。各关布局见 [PLAN.md](PLAN.md)。
 
 ## 开始游戏
 
@@ -29,6 +29,10 @@ python3 -m http.server 8000 --bind 127.0.0.1 --directory release/web
 
 标题画面、关卡选择和暂停界面均可切换简体中文与英文。每次通关会解锁下一关。语言、声音设置、解锁进度和每关金币纪录保存在设备本地。关卡内的青色信标是本次尝试的检查点。
 
+关卡选择可点击「01–20」或「21–40」切换页签，也可按 Page Up / Page Down 或手柄 LB / RB。第 20 关通关后会解锁第 21 关，旧存档已通关第 20 关的玩家可直接继续。
+
+第 21–40 关加入了可收集的符号砖、四种药水和 12 种水果。触碰符号砖获得金币，水果恢复一点生命，药水恢复两点。
+
 1.1.0 沿用之前的解锁进度和设置。重做后的地图单独记录金币成绩。
 
 ## 重新导出
@@ -44,5 +48,7 @@ godot --headless --path . --export-release SteamOS release/steamos/EmberKnight.x
 ```
 
 关卡布局在 `game/levels.gd`。角色、地形、音效、音乐和像素字体来自 CC0 素材包 [Brackeys’ Platformer Bundle](https://brackeysgames.itch.io/brackeys-platformer-bundle)。中文界面字库是 Noto Sans CJK SC 的子集，许可证见 [OFL-EmberSans.txt](assets/fonts/OFL-EmberSans.txt)。
+
+扩展地图在 `game/expansion.gd`，场景组合图块在 `game/atlas.gd`。导入项目后，可以运行 `godot --headless --path . --script res://tests/check_assets.gd` 检查图块、水果和资源文件的覆盖。
 
 发布正式 GitHub Release 时上传 `EmberKnight-Web.zip`。GitHub Actions 会将同一份 Web 构建发布到 Pages。

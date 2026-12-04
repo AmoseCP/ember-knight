@@ -7,9 +7,12 @@ extends RefCounted
 
 const TILE_SIZE := 32.0
 const GROUND_Y := 480.0
-const ZONES := [["苔原", "Mosswild"], ["幽洞", "Hollowdeep"], ["风岭", "Windreach"], ["烬塔", "Ashspire"]]
+const Expansion := preload("res://game/expansion.gd")
+const STAGES_PER_ZONE := 5
+const ZONES := [["苔原", "Mosswild"], ["幽洞", "Hollowdeep"], ["风岭", "Windreach"], ["烬塔", "Ashspire"],
+	["花果谷", "Orchard Vale"], ["琥珀洲", "Amber Reach"], ["霜镜湖", "Frostmirror"], ["虹火遗迹", "Prism Ruins"]]
 
-const STAGES := [
+const FIRST_STAGES := [
 	# A walkable grove, two low steps, and a short bridge into the first ruin.
 	{"name": ["初火", "First Ember"],
 		"surfaces": [[0,12,0],[12,4,1],[16,6,2],[22,7,0],[31,4,0,"wood"],[37,8,0]],
@@ -149,12 +152,13 @@ const STAGES := [
 		"slimes": [[2,2,1],[3,6,1],[5,2,1],[7,2,1],[9,2,1],[10,7,1]],
 		"props": [[6,1,"furnace"],[26,6,"arch"],[52,8,"furnace"],[62,15,"chain"],[71,20,"banner"],[84,22,"arch"]]},
 ]
+const STAGES := FIRST_STAGES + Expansion.STAGES
 
 static func build(index: int) -> Dictionary:
 	var stage: Dictionary = STAGES[index]
-	var result := {"name": stage.name, "zone": floori(index / 5.0), "land": [], "decks": [],
+	var result := {"name": stage.name, "zone": floori(float(index) / STAGES_PER_ZONE), "land": [], "decks": [],
 		"coins": [], "slimes": [], "spikes": [], "lifts": [], "fruit": [], "props": [],
-		"path": [], "width": 960.0, "top": 0.0, "liquid": stage.get("liquid", "")}
+		"caches": [], "cascades": [], "path": [], "width": 960.0, "top": 0.0, "liquid": stage.get("liquid", "")}
 	var surfaces: Array[Rect2] = []
 	for row: Array in stage.surfaces:
 		var top := _point(row[0], row[2])
@@ -176,7 +180,7 @@ static func build(index: int) -> Dictionary:
 		var center := _point(row[0], row[1])
 		var travel := Vector2(row[3], -row[4]) * TILE_SIZE
 		result.lifts.append({"center": center, "travel": travel, "width": row[2] * TILE_SIZE,
-			"phase": float(result.lifts.size()) * 1.7, "speed": 1.20 + (index - 10) * 0.055})
+			"phase": float(result.lifts.size()) * 1.7, "speed": minf(1.78, 1.20 + (index - 10) * 0.055)})
 		result.top = minf(result.top, center.y - absf(travel.y) - 285.0)
 
 	for row: Array in stage.get("spikes", []):
@@ -189,6 +193,20 @@ static func build(index: int) -> Dictionary:
 			"purple": row.size() == 3})
 	for row: Array in stage.get("props", []):
 		result.props.append({"at": _point(row[0], row[1]), "kind": row[2]})
+	for row: Array in stage.get("atlas_props", []):
+		result.props.append({"at": _point(row[0], row[1]), "kind": row[2]})
+	for row: Array in stage.get("cascades", []):
+		result.cascades.append({"origin": _point(row[0], row[1] + 7.0), "column": row[2], "width": row[3]})
+	for row: Array in stage.get("fruit_art", []):
+		result.fruit.append({"at": _anchor(surfaces, row) - Vector2(0, 35), "cell": Vector2(row[2], row[3]), "potion": false})
+	for row: Array in stage.get("potions", []):
+		result.fruit.append({"at": _anchor(surfaces, row) - Vector2(0, 33), "cell": Vector2(row[2], row[3]), "potion": true})
+	for row: Array in stage.get("caches", []):
+		result.caches.append({"at": _anchor(surfaces, row) - Vector2(0, 54), "cell": Vector2(row[2], row[3])})
+	for loot: Dictionary in result.fruit + result.caches:
+		for coin: Vector2 in result.coins.duplicate():
+			if coin.distance_squared_to(loot.at) < 32.0 * 32.0:
+				result.coins.erase(coin)
 
 	var route: Array = stage.route
 	var last := surfaces[route.back()]
@@ -197,11 +215,13 @@ static func build(index: int) -> Dictionary:
 	result.checkpoint = Vector2.ZERO
 	if stage.has("checkpoint"):
 		result.checkpoint = _anchor(surfaces, stage.checkpoint)
-		result.fruit.append(result.checkpoint + Vector2(15, -62))
+		if not stage.has("fruit_art") and not stage.has("potions"):
+			result.fruit.append({"at": result.checkpoint + Vector2(15, -62), "cell": Vector2(0, 2), "potion": false})
 	for spike: Rect2 in result.spikes:
 		for coin: Vector2 in result.coins.duplicate():
 			if spike.grow(9).has_point(coin + Vector2(0, 28)):
 				result.coins.erase(coin)
+	result.coin_total = result.coins.size() + result.caches.size()
 
 	var path: Array[Vector2] = [result.spawn]
 	for j in range(1, route.size() - 1):
