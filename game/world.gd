@@ -13,6 +13,8 @@ const Atlas := preload("res://game/atlas.gd")
 const TILE := Atlas.TEXTURE
 const PLATFORM := preload("res://assets/sprites/platforms.png")
 const KNIGHT := preload("res://assets/sprites/knight.png")
+const KNIGHT_IDLE := preload("res://game/knight_idle.tres")
+const KNIGHT_FRAME_SIZE := 32
 const COIN := preload("res://assets/sprites/coin.png")
 const FRUIT := preload("res://assets/sprites/fruit.png")
 const GREEN := preload("res://assets/sprites/slime_green.png")
@@ -396,22 +398,27 @@ func _draw() -> void:
 		_draw_knight()
 
 func _draw_knight() -> void:
-	var running := absf(velocity.x) > 24.0
-	var cell := Vector2(int(reduced_time * 5.0) % 4, 0)
+	var texture: Texture2D = KNIGHT
+	var cell: Vector2
 	if hurt_flash > 0.0:
 		cell = Vector2(clampi(3 - floori(hurt_flash * 14.3), 0, 3), 6)
 	elif roll_time > 0.0:
 		cell = Vector2(clampi(7 - floori(roll_time * 20.0), 0, 7), 5)
 	elif not on_floor:
 		cell = Vector2(4, 2)
-	elif running:
+	elif absf(velocity.x) > 24.0:
 		cell = Vector2(int(reduced_time * 13.0) % 8, 2 if absf(velocity.x) > 150.0 else 3)
+	else:
+		# The original sheet labels the idle strip just beyond these frames.
+		texture = KNIGHT_IDLE
+		var frame_count := floori(float(KNIGHT_IDLE.get_width()) / KNIGHT_FRAME_SIZE)
+		cell = Vector2(floori(reduced_time * 5.0) % frame_count, 0)
 	var sprite_scale := 3.0 if showcase else 2.45
-	var size_on_screen := 32.0 * sprite_scale
+	var size_on_screen := KNIGHT_FRAME_SIZE * sprite_scale
 	var origin := feet.round() - Vector2(size_on_screen * 0.5, 28.0 * sprite_scale)
 	if facing < 0:
 		draw_set_transform(Vector2(feet.x * 2.0, 0) + _camera_offset(), 0.0, Vector2(-1, 1))
-	_sprite(KNIGHT, cell, 32, Rect2(origin, Vector2.ONE * size_on_screen))
+	_sprite(texture, cell, KNIGHT_FRAME_SIZE, Rect2(origin, Vector2.ONE * size_on_screen))
 	draw_set_transform(_camera_offset())
 
 func _camera_offset() -> Vector2:

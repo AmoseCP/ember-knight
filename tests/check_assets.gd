@@ -15,6 +15,7 @@ func _initialize() -> void:
 		_count_map_art(i)
 	_check_world_tiles()
 	_check_fruit()
+	_check_knight_idle()
 	_check_files()
 	quit(0 if passed else 1)
 
@@ -97,6 +98,22 @@ func _check_files() -> void:
 				if not used.has(path):
 					_fail("Game asset missing from the runtime or export settings: " + path)
 	print("Playable asset files registered: %d" % registered)
+
+func _check_knight_idle() -> void:
+	var clip: AtlasTexture = World.KNIGHT_IDLE
+	var frame_size: int = World.KNIGHT_FRAME_SIZE
+	if clip.atlas != World.KNIGHT or clip.region != Rect2(0, 0, 4 * frame_size, frame_size):
+		_fail("The idle clip must end before the sprite sheet's IDLE label.")
+		return
+	var sheet := Image.load_from_file(ProjectSettings.globalize_path(World.KNIGHT.resource_path))
+	if sheet == null:
+		_fail("Could not read the knight sprite sheet.")
+		return
+	for frame in range(4):
+		var bounds := sheet.get_region(Rect2i(frame * frame_size, 0, frame_size, frame_size)).get_used_rect()
+		if not bounds.has_area() or bounds.position.x < 8 or bounds.end.x > 24:
+			_fail("Unexpected pixels in knight idle frame %d." % frame)
+	print("Checked all four knight idle frames against the source artwork")
 
 func _fail(message: String) -> void:
 	passed = false

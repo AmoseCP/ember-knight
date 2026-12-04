@@ -26,6 +26,10 @@ $GODOT_HEAD_INCLUDE
 <script src="$GODOT_URL"></script>
 <script>
   const config = $GODOT_CONFIG;
+  const pack = `${config.executable}.pck`;
+  const packSize = config.fileSizes[pack];
+  config.mainPack = `${pack}?bytes=${packSize}`;
+  config.fileSizes[config.mainPack] = packSize;
   const engine = new Engine(config);
   const loading = document.querySelector("#loading");
   const progress = document.querySelector("#progress");
