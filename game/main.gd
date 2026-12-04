@@ -21,6 +21,7 @@ const MUTED := Color("#b0becd")
 const NIGHT := Color("#121d31")
 const PANEL := Color("#111b2dec")
 const SAVE_PATH := "user://ember-knight.cfg"
+const COIN_RECORD_KEY := "coin_records_redesigned_maps"
 const HINTS := {
 	0: ["A / D 或方向键移动　　按住空格跳得更高", "A / D or arrows to move     Hold Space to jump higher"],
 	1: ["接近边缘再跳，收集金币，点亮终点信标。", "Jump near the edge, gather coins, and reach the beacon."],
@@ -152,8 +153,7 @@ func _refresh_controls_hint() -> void:
 
 func _process(_delta: float) -> void:
 	if is_instance_valid(hud_progress):
-		var goal: Vector2 = world.stage.goal
-		hud_progress.value = world.feet.x / goal.x
+		hud_progress.value = 1.0 if mode == "clear" else world.path_progress()
 
 func _load_save() -> void:
 	var config := ConfigFile.new()
@@ -162,16 +162,17 @@ func _load_save() -> void:
 	language = clampi(int(config.get_value("settings", "language", 0)), 0, 1)
 	sound_on = bool(config.get_value("settings", "sound", true))
 	unlocked = clampi(int(config.get_value("progress", "unlocked", 0)), 0, Levels.STAGES.size() - 1)
-	var records: Variant = config.get_value("progress", "best", {})
+	var records: Variant = config.get_value("progress", COIN_RECORD_KEY, {})
 	if records is Dictionary:
 		best = records
 
 func _save() -> void:
 	var config := ConfigFile.new()
+	config.load(SAVE_PATH)
 	config.set_value("settings", "language", language)
 	config.set_value("settings", "sound", sound_on)
 	config.set_value("progress", "unlocked", unlocked)
-	config.set_value("progress", "best", best)
+	config.set_value("progress", COIN_RECORD_KEY, best)
 	var error := config.save(SAVE_PATH)
 	if error != OK:
 		push_warning("Ember Knight could not save progress (%s)." % error)
@@ -183,6 +184,8 @@ func _home() -> void:
 	mode = "home"
 	var preview := Levels.build(0)
 	preview.land = [Rect2(0, 450, 960, 600)]
+	preview.decks.clear()
+	preview.props = [{"at": Vector2(598, 450), "kind": "oak"}]
 	world.load_stage(preview, true)
 	_render()
 
@@ -308,7 +311,7 @@ func _level_screen() -> void:
 		_box(Rect2(x, 142, 190, 1), zone_color.darkened(0.45))
 		for row in 5:
 			var index := column * 5 + row
-			var title: String = Levels.STAGES[index][0][language]
+			var title: String = Levels.STAGES[index].name[language]
 			var locked := index > unlocked
 			var caption := "%02d  %s" % [index + 1, title]
 			var button := _button(caption, Rect2(x, 154 + row * 51, 190, 44), _start_stage.bind(index), index == unlocked, locked, 15)

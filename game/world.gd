@@ -7,6 +7,8 @@ signal sound_requested(event: String)
 const RUN := 270.0
 const JUMP := 530.0
 const GRAVITY := 1270.0
+const TILE_SIZE := 32
+const FLUID_SURFACE := 496.0
 const TILE := preload("res://assets/sprites/world_tileset.png")
 const PLATFORM := preload("res://assets/sprites/platforms.png")
 const KNIGHT := preload("res://assets/sprites/knight.png")
@@ -28,6 +30,7 @@ var active := false
 var showcase := true
 var reduced_time := 0.0
 var camera_x := 0.0
+var camera_y := 0.0
 var feet := Vector2.ZERO
 var velocity := Vector2.ZERO
 var facing := 1.0
@@ -51,11 +54,12 @@ func load_stage(layout: Dictionary, preview := false) -> void:
 	showcase = preview
 	active = not preview
 	reduced_time = 0.0
-	camera_x = 0.0
 	feet = Vector2(755, 450) if preview else stage.spawn
-	rest_spot = stage.spawn
+	facing = -1.0 if not preview and stage.path[1].x < feet.x else 1.0
 	velocity = Vector2.ZERO
-	facing = 1.0
+	camera_x = 0.0 if preview else _camera_x_target()
+	camera_y = 0.0 if preview else _camera_y_target()
+	rest_spot = stage.spawn
 	health = 3
 	collected = 0
 	falls = 0
@@ -126,15 +130,42 @@ func _step(delta: float, direction: float, jump_pressed: bool, jump_released: bo
 	if velocity.y >= 0.0:
 		for land: Rect2 in stage.land:
 			_try_land(land, land.position.y, before.y, -1)
+		for deck: Dictionary in stage.decks:
+			var surface: Rect2 = deck.rect
+			_try_land(surface, surface.position.y, before.y, -1)
 		for i in stage.lifts.size():
 			_try_land(_lift_rect(i, reduced_time), _lift_rect(i, old_time).position.y, before.y, i)
 
-	if feet.y > 565.0:
+	if feet.y > (565.0 if stage.liquid.is_empty() else FLUID_SURFACE + 12.0):
 		_recover()
 		changed.emit()
 	else:
 		_interact(before)
-	camera_x = clampf(lerpf(camera_x, feet.x - 324.0, minf(1.0, delta * 8.0)), 0.0, stage.width - 960.0)
+	camera_x = lerpf(camera_x, _camera_x_target(), minf(1.0, delta * 8.0))
+	camera_y = lerpf(camera_y, _camera_y_target(), minf(1.0, delta * 8.0))
+
+func _camera_x_target() -> float:
+	return clampf(feet.x - 480.0 + velocity.x * 0.38, 0.0, stage.width - 960.0)
+
+func _camera_y_target() -> float:
+	return clampf(feet.y - 305.0, stage.top, 0.0)
+
+func path_progress() -> float:
+	var path: Array = stage.path
+	var path_length := 0.0
+	var best_distance := INF
+	var best_progress := 0.0
+	for i in range(1, path.size()):
+		var start: Vector2 = path[i - 1]
+		var segment: Vector2 = path[i] - start
+		var nearest := clampf((feet - start).dot(segment) / maxf(1.0, segment.length_squared()), 0.0, 1.0)
+		var distance := feet.distance_squared_to(start + segment * nearest)
+		var segment_length := segment.length()
+		if distance < best_distance:
+			best_distance = distance
+			best_progress = path_length + segment_length * nearest
+		path_length += segment_length
+	return best_progress / path_length if path_length > 0.0 else 0.0
 
 func _try_land(surface: Rect2, previous_y: float, before_y: float, lift: int) -> void:
 	if before_y > maxf(previous_y, surface.position.y) + 0.8 or feet.y < surface.position.y:
@@ -165,7 +196,7 @@ func _interact(before: Vector2) -> void:
 			changed.emit()
 
 	var checkpoint: Vector2 = stage.checkpoint
-	if not checkpoint_lit and checkpoint != Vector2.ZERO and absf(feet.x - checkpoint.x) < 36 and absf(feet.y - checkpoint.y) < 84:
+	if not checkpoint_lit and checkpoint != Vector2.ZERO and absf(feet.x - checkpoint.x) < 42 and absf(feet.y - checkpoint.y) < 34:
 		checkpoint_lit = true
 		rest_spot = checkpoint
 		_burst(checkpoint - Vector2(0, 52), Color("#8fe4ca"))
@@ -192,7 +223,8 @@ func _interact(before: Vector2) -> void:
 			_hurt(spike.get_center().x)
 			return
 	var goal: Vector2 = stage.goal
-	if absf(feet.x - goal.x) < 27 and absf(feet.y - goal.y) < 72:
+	var beacon_height := feet.y - goal.y
+	if absf(feet.x - goal.x) < 32 and beacon_height >= -104 and beacon_height <= 24:
 		active = false
 		_burst(goal - Vector2(0, 62), Color("#ffc376"))
 		sound_requested.emit("heal")
@@ -216,7 +248,8 @@ func _recover() -> void:
 	falls += 1
 	health = 3
 	feet = rest_spot
-	camera_x = clampf(feet.x - 324.0, 0.0, stage.width - 960.0)
+	camera_x = _camera_x_target()
+	camera_y = _camera_y_target()
 	velocity = Vector2.ZERO
 	on_floor = true
 	riding = -1
@@ -228,7 +261,7 @@ func _recover() -> void:
 func _lift_rect(i: int, time: float) -> Rect2:
 	var lift: Dictionary = stage.lifts[i]
 	var cycle := sin(time * float(lift.speed) + float(lift.phase))
-	var travel := Vector2(0, 37.0 * cycle) if lift.vertical else Vector2(float(lift.span) * cycle, 0)
+	var travel: Vector2 = lift.travel * cycle
 	var origin: Vector2 = lift.center + travel - Vector2(float(lift.width) * 0.5, 0)
 	return Rect2(origin, Vector2(lift.width, 16))
 
@@ -257,15 +290,26 @@ func _draw() -> void:
 		return
 	var palette: Array = PALETTES[stage.zone]
 	_draw_sky(palette)
-	draw_set_transform(Vector2(-roundf(camera_x), 0))
+	draw_set_transform(_camera_offset())
+	var visible_area := Rect2(Vector2(camera_x, camera_y), Vector2(960, 540)).grow(64)
+	if not stage.liquid.is_empty() and visible_area.end.y >= FLUID_SURFACE:
+		_draw_liquid()
+	for prop: Dictionary in stage.props:
+		if visible_area.grow(100).has_point(prop.at):
+			_draw_prop(prop)
 	for land: Rect2 in stage.land:
-		if land.end.x < camera_x or land.position.x > camera_x + 960.0:
-			continue
-		_draw_terrain(land)
+		if visible_area.intersects(land):
+			_draw_terrain(land)
+	for deck: Dictionary in stage.decks:
+		if visible_area.intersects(deck.rect):
+			_draw_deck(deck.rect, deck.material)
 	for i in stage.lifts.size():
 		_draw_lift(i)
 	for spike: Rect2 in stage.spikes:
-		_draw_spikes(spike)
+		if visible_area.intersects(spike):
+			_draw_spikes(spike)
+	if not showcase:
+		_draw_turn_markers()
 	if stage.checkpoint != Vector2.ZERO and not showcase:
 		_draw_beacon(stage.checkpoint, checkpoint_lit, false)
 	if showcase:
@@ -274,7 +318,7 @@ func _draw() -> void:
 	else:
 		_draw_beacon(stage.goal, true, true)
 	for coin: Vector2 in loose_coins:
-		if not showcase and absf(coin.x - camera_x - 480) < 525.0:
+		if not showcase and visible_area.has_point(coin):
 			var frame := int(reduced_time * 11.0 + coin.x * 0.02) % 12
 			_sprite(COIN, Vector2(frame, 0), 16, Rect2(coin - Vector2(16, 16), Vector2(32, 32)))
 	for berry: Vector2 in fruit:
@@ -302,9 +346,12 @@ func _draw_knight() -> void:
 	var size_on_screen := 32.0 * sprite_scale
 	var origin := feet.round() - Vector2(size_on_screen * 0.5, 28.0 * sprite_scale)
 	if facing < 0:
-		draw_set_transform(Vector2(feet.x * 2.0 - roundf(camera_x), 0), 0.0, Vector2(-1, 1))
+		draw_set_transform(Vector2(feet.x * 2.0, 0) + _camera_offset(), 0.0, Vector2(-1, 1))
 	_sprite(KNIGHT, cell, 32, Rect2(origin, Vector2.ONE * size_on_screen))
-	draw_set_transform(Vector2(-roundf(camera_x), 0))
+	draw_set_transform(_camera_offset())
+
+func _camera_offset() -> Vector2:
+	return -Vector2(roundf(camera_x), roundf(camera_y))
 
 func _draw_sky(palette: Array) -> void:
 	var sky_top := Color(palette[0])
@@ -376,31 +423,150 @@ func _draw_ruin(at: Vector2, ink: Color, pattern: int) -> void:
 	draw_rect(Rect2(at.x + 16, at.y - height + 20, 7, 18), ink.lightened(0.20))
 
 func _draw_terrain(land: Rect2) -> void:
-	var first := maxi(0, int((camera_x - land.position.x) / 32.0) - 1)
-	var last := mini(int(land.size.x / 32.0), first + 34)
+	var first := maxi(0, floori((camera_x - land.position.x) / TILE_SIZE) - 1)
+	var last := mini(int(land.size.x / TILE_SIZE), first + 34)
+	var top_row := maxi(0, floori((camera_y - land.position.y) / TILE_SIZE) - 1)
+	var bottom_row := mini(ceili(land.size.y / TILE_SIZE), ceili((camera_y + 540.0 - land.position.y) / TILE_SIZE))
 	var col: int = GROUND_COLS[stage.zone]
-	var base_tint := Color("#ffffff")
 	for i in range(first, last):
-		var x := land.position.x + i * 32.0
-		draw_rect(Rect2(x, land.position.y + 23, 32, 230), Color(PALETTES[stage.zone][5]).darkened(0.32))
-		for row in range(1, 6):
-			if land.position.y + row * 32.0 >= 540.0:
-				break
-			var tint := base_tint.darkened(minf(0.78, 0.22 + row * 0.13))
-			var variant := col + 1 if stage.zone != 2 and (i + row * 3) % 7 == 0 else col
-			_sprite(TILE, Vector2(variant, 1), 16, Rect2(x, land.position.y + row * 32.0, 32, 32), tint)
-		_sprite(TILE, Vector2(col, 0), 16, Rect2(x, land.position.y, 32, 32))
-		if i > 0 and i < int(land.size.x / 32.0) - 1 and (i * 7 + int(land.position.x / 32.0)) % 19 == 0:
+		var x := land.position.x + i * TILE_SIZE
+		for row in range(top_row, bottom_row):
+			var tile := Rect2(x, land.position.y + row * TILE_SIZE, TILE_SIZE, TILE_SIZE)
+			if row == 0:
+				_sprite(TILE, Vector2(col, 0), 16, tile)
+			else:
+				var tint := Color.WHITE.darkened(minf(0.75, 0.20 + row * 0.11))
+				var variant := col + 1 if stage.zone != 2 and (i + row * 3) % 7 == 0 else col
+				_sprite(TILE, Vector2(variant, 1), 16, tile, tint)
+		if top_row == 0 and i > 0 and i < int(land.size.x / TILE_SIZE) - 1 and (i * 7 + int(land.position.x / TILE_SIZE)) % 19 == 0:
 			var prop := Vector2(5, 5) if stage.zone != 0 else Vector2(1, 6)
 			_sprite(TILE, prop, 16, Rect2(x + 8, land.position.y - 20, 20, 20), Color(1, 1, 1, 0.65))
+
+func _draw_deck(deck: Rect2, material: String) -> void:
+	var x := deck.position.x
+	var y := deck.position.y
+	var width := deck.size.x
+	match material:
+		"leaf":
+			draw_rect(Rect2(x + 5, y + 5, width - 10, 13), Color("#2c5246"))
+			for i in int(width / TILE_SIZE):
+				_sprite(PLATFORM, Vector2(i % 3, 0), 16, Rect2(x + i * TILE_SIZE, y, TILE_SIZE, TILE_SIZE))
+			draw_rect(Rect2(x + width * 0.5 - 6, y + 14, 12, 12), Color("#3e664e"))
+		"stone":
+			var col: int = GROUND_COLS[stage.zone]
+			for i in int(width / TILE_SIZE):
+				_sprite(TILE, Vector2(col, 0), 16, Rect2(x + i * TILE_SIZE, y, TILE_SIZE, 17), Color("#ded6ce"))
+			draw_rect(Rect2(x + 5, y + 15, width - 10, 5), Color("#423951"))
+		"wood", "rope":
+			var suspended := material == "rope"
+			draw_rect(Rect2(x, y, width, 14), Color("#92664d") if suspended else Color("#80624b"))
+			draw_rect(Rect2(x, y, width, 3), Color("#efbd82"))
+			for rung in int(width / 16.0):
+				draw_rect(Rect2(x + rung * 16.0 + 13, y + 3, 2, 9), Color("#574754"))
+			if suspended:
+				draw_line(Vector2(x, y + 13), Vector2(x + width * 0.5, y + 37), Color("#574659"), 3)
+				draw_line(Vector2(x + width * 0.5, y + 37), Vector2(x + width, y + 13), Color("#574659"), 3)
+				for post in [x + 4, x + width - 8]:
+					draw_rect(Rect2(post, y - 16, 4, 25), Color("#c69d7b"))
+		"beam":
+			var rim := Color("#9fcbd7") if stage.zone == 2 else Color("#dd987b")
+			draw_rect(Rect2(x, y, width, 13), Color("#4d576e") if stage.zone == 2 else Color("#694253"))
+			draw_rect(Rect2(x, y, width, 3), rim)
+			for i in int(width / TILE_SIZE):
+				draw_rect(Rect2(x + i * TILE_SIZE + 9, y + 6, 4, 4), rim.darkened(0.13))
+				draw_line(Vector2(x + i * TILE_SIZE + 24, y + 12), Vector2(x + i * TILE_SIZE + 30, y + 21), rim.darkened(0.55), 3.0)
+
+func _draw_liquid() -> void:
+	var lava: bool = stage.liquid == "lava"
+	var tint := Color("#e86b55") if lava else Color("#4b98ad")
+	var x := floorf(camera_x / 16.0) * 16.0 - 16.0
+	draw_rect(Rect2(x, FLUID_SURFACE, 1000, 140), tint.darkened(0.37))
+	draw_rect(Rect2(x, FLUID_SURFACE + 9, 1000, 130), tint.darkened(0.56))
+	for i in range(64):
+		var crest := sin((x / 16.0 + i) * 1.6 + reduced_time * (3.8 if lava else 2.2)) * 3.0
+		draw_rect(Rect2(x + i * 16, FLUID_SURFACE + crest, 16, 5), tint)
+		if i % 4 == 0:
+			draw_rect(Rect2(x + i * 16, FLUID_SURFACE + 13 + crest, 18, 3), tint.darkened(0.12))
+
+func _draw_prop(prop: Dictionary) -> void:
+	var at: Vector2 = prop.at
+	var ink := Color(PALETTES[stage.zone][4]).darkened(0.16)
+	match prop.kind:
+		"oak":
+			draw_rect(Rect2(at - Vector2(11, 86), Vector2(22, 86)), Color("#524256"))
+			draw_rect(Rect2(at - Vector2(7, 78), Vector2(4, 76)), Color("#705859"))
+			for part in [Rect2(-57, -114, 114, 54), Rect2(-41, -132, 82, 52), Rect2(-20, -146, 50, 49)]:
+				draw_rect(Rect2(at + part.position, part.size), Color("#325752").lightened(absf(part.position.y) * 0.001))
+			draw_rect(Rect2(at - Vector2(33, 122), Vector2(24, 5)), Color("#6b9c74"))
+		"arch":
+			for side in [-1, 1]:
+				draw_rect(Rect2(at.x + side * 41 - 9, at.y - 100, 18, 100), ink)
+				draw_rect(Rect2(at.x + side * 41 - 9, at.y - 100, 4, 100), ink.lightened(0.22))
+			draw_rect(Rect2(at - Vector2(55, 108), Vector2(110, 14)), ink)
+			draw_rect(Rect2(at - Vector2(39, 121), Vector2(78, 15)), ink)
+			draw_rect(Rect2(at - Vector2(16, 133), Vector2(32, 13)), ink.lightened(0.16))
+		"stone":
+			draw_rect(Rect2(at - Vector2(31, 17), Vector2(62, 17)), ink)
+			draw_rect(Rect2(at - Vector2(22, 29), Vector2(43, 14)), ink.lightened(0.24))
+			draw_rect(Rect2(at - Vector2(8, 35), Vector2(26, 8)), ink.lightened(0.32))
+		"reeds":
+			for i in range(5):
+				var h := 19.0 + float((i * 13) % 22)
+				var x := at.x - 24 + i * 11
+				draw_rect(Rect2(x, at.y - h, 3, h), Color("#74a998"))
+				draw_rect(Rect2(x - 2, at.y - h - 2, 7, 8), Color("#b5a077"))
+		"crystal":
+			for i in range(3):
+				var base := at + Vector2(i * 21 - 21, 0)
+				var h := 28.0 + float((i * 53) % 47)
+				var points := PackedVector2Array([base - Vector2(11, 0), base - Vector2(8, h - 7),
+					base + Vector2(1, -h), base + Vector2(9, -h + 8), base + Vector2(11, 0)])
+				draw_colored_polygon(points, Color("#6989ad"))
+				draw_line(base + Vector2(0, -1), base + Vector2(0, -h + 6), Color("#b1d9ea"), 2)
+		"chain":
+			for i in range(7):
+				draw_rect(Rect2(at.x - 4, at.y - 15 * (i + 1), 8, 16), ink.lightened(0.25), false, 2)
+		"banner":
+			draw_rect(Rect2(at - Vector2(3, 74), Vector2(6, 74)), ink.lightened(0.27))
+			draw_colored_polygon(PackedVector2Array([at + Vector2(3, -72), at + Vector2(34, -66),
+				at + Vector2(27, -50), at + Vector2(33, -40), at + Vector2(3, -46)]), Color("#b67264"))
+		"wind":
+			draw_rect(Rect2(at - Vector2(2, 62), Vector2(5, 62)), ink.lightened(0.29))
+			for i in range(3):
+				var rise := sin(reduced_time * 4.0 + i * 0.8) * 5.0
+				draw_line(at + Vector2(3 + i * 14, -56 + rise), at + Vector2(23 + i * 14, -50 + rise), Color("#e6bb86"), 4)
+		"furnace":
+			draw_rect(Rect2(at - Vector2(29, 39), Vector2(58, 39)), ink.lightened(0.14))
+			draw_rect(Rect2(at - Vector2(19, 46), Vector2(38, 15)), ink.lightened(0.23))
+			var mouth := Rect2(at - Vector2(13, 23), Vector2(26, 14))
+			draw_rect(mouth.grow(4), Color("#492739"))
+			draw_rect(mouth, Color("#ee955e").lerp(Color("#d36453"), (1.0 + sin(reduced_time * 3.0)) * 0.45))
+
+func _draw_turn_markers() -> void:
+	var path: Array = stage.path
+	for i in range(path.size() - 1):
+		var here: Vector2 = path[i]
+		var dx: float = path[i + 1].x - here.x
+		if i == 0 and dx >= 0.0:
+			continue
+		if i > 0 and signf(dx) == signf(here.x - path[i - 1].x):
+			continue
+		var heading := signf(dx)
+		var pointer := here + Vector2(heading * 33, -56)
+		draw_rect(Rect2(pointer - Vector2(15, 12), Vector2(30, 24)), Color("#283144"))
+		if heading != 0.0:
+			draw_line(pointer - Vector2(8 * heading, 0), pointer + Vector2(7 * heading, 0), Color("#f0c985"), 2)
+			draw_polyline(PackedVector2Array([pointer + Vector2(3 * heading, -5), pointer + Vector2(8 * heading, 0),
+				pointer + Vector2(3 * heading, 5)]), Color("#f0c985"), 2)
 
 func _draw_lift(i: int) -> void:
 	var lift: Dictionary = stage.lifts[i]
 	var platform := _lift_rect(i, reduced_time)
 	var center: Vector2 = lift.center
-	var distance := 37.0 if lift.vertical else float(lift.span)
-	var path := Vector2(0, distance) if lift.vertical else Vector2(distance, 0)
-	draw_line(center - path + Vector2(0, 9), center + path + Vector2(0, 9), Color("#a9bb9e"), 2)
+	var rail: Vector2 = lift.travel
+	draw_line(center - rail + Vector2(0, 9), center + rail + Vector2(0, 9), Color("#a9bb9e"), 2)
+	for at in [center - rail + Vector2(0, 9), center + rail + Vector2(0, 9)]:
+		draw_rect(Rect2(at - Vector2(4, 4), Vector2(8, 8)), Color("#dcc7a0"))
 	var row: int = TOP_PLATFORM_ROWS[stage.zone]
 	var piece := platform.size.x / 3.0
 	for j in 3:
