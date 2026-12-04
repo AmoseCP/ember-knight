@@ -1,0 +1,41 @@
+# 星火骑士 · Ember Knight
+
+《星火骑士》是一款原创像素横版平台游戏。穿越苔原、幽洞、风岭和烬塔，点亮 20 座信标。游戏逐步引入敌人、尖刺和移动平台，后期关卡会组合这些机制。开发顺序和各关主题见 [PLAN.md](PLAN.md)。
+
+## 开始游戏
+
+[在线试玩](https://amosecp.github.io/ember-knight/) · [下载发行版](https://github.com/AmoseCP/ember-knight/releases/latest)
+
+- **Godot 4.7.2** · 打开 `project.godot`，按 **F5** 运行项目。
+- **Windows 64 位** · 双击 `release/windows/EmberKnight.exe`。游戏资源已内嵌在 EXE 中。
+- **浏览器** · 把 `release/web/` 整目录上传到静态站点，访问 `index.html`。在本机可以从项目根目录运行下面的命令，再打开 `http://localhost:8000`。浏览器需支持 WebGL 2，触屏设备可横屏游玩。
+
+```sh
+python3 -m http.server 8000 --bind 127.0.0.1 --directory release/web
+```
+
+## 操作
+
+| 操作 | 键盘 |
+| --- | --- |
+| 移动 | A / D 或 ← / → |
+| 跳跃 | 空格、W 或 ↑。按住跳得更高 |
+| 暂停或继续 | Esc |
+| 重开本关 | R |
+
+标题画面、关卡选择和暂停界面均可切换简体中文与英文。每次通关会解锁下一关。语言、声音设置、解锁进度和每关金币纪录保存在设备本地。关卡内的青色信标是本次尝试的检查点。
+
+## 重新导出
+
+在与项目版本匹配的 Godot 中安装正式导出模板，然后运行以下命令。项目已配置原创应用图标、Windows 图标和 Web 标签图标。Web 预设使用单线程模板。
+
+```sh
+mkdir -p release/web release/windows
+godot --headless --path . --editor --import --quit
+godot --headless --path . --export-release Web release/web/index.html
+godot --headless --path . --export-release "Windows Desktop" release/windows/EmberKnight.exe
+```
+
+关卡布局在 `game/levels.gd`。角色、地形、音效、音乐和像素字体来自 CC0 素材包 [Brackeys’ Platformer Bundle](https://brackeysgames.itch.io/brackeys-platformer-bundle)。中文界面字库是 Noto Sans CJK SC 的子集，许可证见 [OFL-EmberSans.txt](assets/fonts/OFL-EmberSans.txt)。
+
+发布正式 GitHub Release 时上传 `EmberKnight-Web.zip`。GitHub Actions 会将同一份 Web 构建发布到 Pages。

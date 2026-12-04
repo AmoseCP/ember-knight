@@ -1,0 +1,437 @@
+extends Node2D
+
+signal changed
+signal cleared
+signal sound_requested(event: String)
+
+const RUN := 270.0
+const JUMP := 530.0
+const GRAVITY := 1270.0
+const TILE := preload("res://assets/sprites/world_tileset.png")
+const PLATFORM := preload("res://assets/sprites/platforms.png")
+const KNIGHT := preload("res://assets/sprites/knight.png")
+const COIN := preload("res://assets/sprites/coin.png")
+const FRUIT := preload("res://assets/sprites/fruit.png")
+const GREEN := preload("res://assets/sprites/slime_green.png")
+const PURPLE := preload("res://assets/sprites/slime_purple.png")
+const PALETTES := [
+	["#13283e","#426f72","#f8d98e","#365960","#284c55","#1b3b43","#edb46e"],
+	["#191b39","#54466c","#e9acf3","#4a3a62","#382c53","#282744","#86c9e2"],
+	["#203054","#6d8fa1","#fff0a9","#5a7f96","#405f7e","#30506a","#f1c67f"],
+	["#291f3c","#925064","#ffd089","#63394f","#4d2b47","#39243d","#fa946d"],
+]
+const GROUND_COLS := [0, 2, 6, 4]
+const TOP_PLATFORM_ROWS := [0, 1, 3, 2]
+
+var stage: Dictionary
+var active := false
+var showcase := true
+var reduced_time := 0.0
+var camera_x := 0.0
+var feet := Vector2.ZERO
+var velocity := Vector2.ZERO
+var facing := 1.0
+var health := 3
+var collected := 0
+var falls := 0
+var checkpoint_lit := false
+var rest_spot := Vector2.ZERO
+var on_floor := false
+var riding := -1
+var coyote := 0.0
+var buffered := 0.0
+var invincible := 0.0
+var loose_coins: Array
+var fruit: Array
+var slimes: Array
+var particles: Array = []
+
+func load_stage(layout: Dictionary, preview := false) -> void:
+	stage = layout
+	showcase = preview
+	active = not preview
+	reduced_time = 0.0
+	camera_x = 0.0
+	feet = Vector2(755, 450) if preview else stage.spawn
+	rest_spot = stage.spawn
+	velocity = Vector2.ZERO
+	facing = 1.0
+	health = 3
+	collected = 0
+	falls = 0
+	checkpoint_lit = false
+	on_floor = true
+	riding = -1
+	coyote = 0.0
+	buffered = 0.0
+	invincible = 0.0
+	loose_coins = stage.coins.duplicate()
+	fruit = stage.fruit.duplicate()
+	slimes = stage.slimes.duplicate()
+	particles.clear()
+	queue_redraw()
+	changed.emit()
+
+func _physics_process(delta: float) -> void:
+	_step(delta, Input.get_axis("walk_left", "walk_right"),
+		Input.is_action_just_pressed("leap"), Input.is_action_just_released("leap"))
+
+func _step(delta: float, direction: float, jump_pressed: bool, jump_released: bool) -> void:
+	if stage.is_empty() or not (active or showcase):
+		return
+	var old_time := reduced_time
+	reduced_time += delta
+	queue_redraw()
+	if showcase:
+		return
+	_update_particles(delta)
+	invincible = maxf(0.0, invincible - delta)
+	if direction != 0:
+		facing = signf(direction)
+	velocity.x = move_toward(velocity.x, direction * RUN, (2400.0 if on_floor else 1750.0) * delta)
+
+	if jump_pressed:
+		buffered = 0.13
+	else:
+		buffered = maxf(0.0, buffered - delta)
+	coyote = 0.105 if on_floor else maxf(0.0, coyote - delta)
+
+	if riding >= 0:
+		feet += _lift_rect(riding, reduced_time).position - _lift_rect(riding, old_time).position
+	if buffered > 0.0 and coyote > 0.0:
+		velocity.y = -JUMP
+		coyote = 0.0
+		buffered = 0.0
+		on_floor = false
+		riding = -1
+		sound_requested.emit("jump")
+	if jump_released and velocity.y < -215.0:
+		velocity.y = -215.0
+
+	var before := feet
+	feet.x = clampf(feet.x + velocity.x * delta, 14.0, stage.width - 14.0)
+	for land: Rect2 in stage.land:
+		if before.y > land.position.y + 0.6 and before.y < land.end.y:
+			if before.x + 9.0 <= land.position.x and feet.x + 9.0 > land.position.x:
+				feet.x = land.position.x - 9.0
+				velocity.x = 0.0
+			elif before.x - 9.0 >= land.end.x and feet.x - 9.0 < land.end.x:
+				feet.x = land.end.x + 9.0
+				velocity.x = 0.0
+
+	velocity.y = minf(760.0, velocity.y + GRAVITY * delta)
+	feet.y += velocity.y * delta
+	on_floor = false
+	riding = -1
+	if velocity.y >= 0.0:
+		for land: Rect2 in stage.land:
+			_try_land(land, land.position.y, before.y, -1)
+		for i in stage.lifts.size():
+			_try_land(_lift_rect(i, reduced_time), _lift_rect(i, old_time).position.y, before.y, i)
+
+	if feet.y > 565.0:
+		_recover()
+		changed.emit()
+	else:
+		_interact(before)
+	camera_x = clampf(lerpf(camera_x, feet.x - 324.0, minf(1.0, delta * 8.0)), 0.0, stage.width - 960.0)
+
+func _try_land(surface: Rect2, previous_y: float, before_y: float, lift: int) -> void:
+	if before_y > maxf(previous_y, surface.position.y) + 0.8 or feet.y < surface.position.y:
+		return
+	if feet.x + 9.0 <= surface.position.x or feet.x - 9.0 >= surface.end.x:
+		return
+	feet.y = surface.position.y
+	velocity.y = 0.0
+	on_floor = true
+	riding = lift
+
+func _interact(before: Vector2) -> void:
+	var body := Rect2(feet - Vector2(9, 27), Vector2(18, 26))
+	var center := feet - Vector2(0, 15)
+	for coin: Vector2 in loose_coins.duplicate():
+		if center.distance_squared_to(coin) < 34.0 * 34.0:
+			loose_coins.erase(coin)
+			collected += 1
+			_burst(coin, Color("#ffd17a"))
+			sound_requested.emit("coin")
+			changed.emit()
+	for berry: Vector2 in fruit.duplicate():
+		if center.distance_squared_to(berry) < 31.0 * 31.0:
+			fruit.erase(berry)
+			health = mini(3, health + 1)
+			_burst(berry, Color("#9aeb97"))
+			sound_requested.emit("heal")
+			changed.emit()
+
+	var checkpoint: Vector2 = stage.checkpoint
+	if not checkpoint_lit and checkpoint != Vector2.ZERO and absf(feet.x - checkpoint.x) < 36 and absf(feet.y - checkpoint.y) < 84:
+		checkpoint_lit = true
+		rest_spot = checkpoint
+		_burst(checkpoint - Vector2(0, 52), Color("#8fe4ca"))
+		sound_requested.emit("heal")
+		changed.emit()
+
+	for slime: Dictionary in slimes.duplicate():
+		var target := _slime_position(slime)
+		var head := target.y - 21.0
+		if absf(feet.x - target.x) >= 25.0:
+			continue
+		if velocity.y > 0.0 and before.y <= head + 6.0 and feet.y >= head:
+			slimes.erase(slime)
+			feet.y = head
+			velocity.y = -340.0
+			on_floor = false
+			_burst(target - Vector2(0, 13), Color("#bce08b") if not slime.purple else Color("#ed9bd5"))
+			sound_requested.emit("stomp")
+		elif body.intersects(Rect2(target - Vector2(14, 21), Vector2(28, 21))):
+			_hurt(target.x)
+			return
+	for spike: Rect2 in stage.spikes:
+		if body.intersects(spike.grow(-2.0)):
+			_hurt(spike.get_center().x)
+			return
+	var goal: Vector2 = stage.goal
+	if absf(feet.x - goal.x) < 27 and absf(feet.y - goal.y) < 72:
+		active = false
+		_burst(goal - Vector2(0, 62), Color("#ffc376"))
+		sound_requested.emit("heal")
+		cleared.emit()
+
+func _hurt(hazard_x: float) -> void:
+	if invincible > 0.0:
+		return
+	health -= 1
+	if health == 0:
+		_recover()
+	else:
+		invincible = 1.05
+		velocity = Vector2((-215.0 if feet.x < hazard_x else 215.0), -315.0)
+		on_floor = false
+		riding = -1
+		sound_requested.emit("hurt")
+	changed.emit()
+
+func _recover() -> void:
+	falls += 1
+	health = 3
+	feet = rest_spot
+	camera_x = clampf(feet.x - 324.0, 0.0, stage.width - 960.0)
+	velocity = Vector2.ZERO
+	on_floor = true
+	riding = -1
+	coyote = 0.0
+	buffered = 0.0
+	invincible = 0.65
+	sound_requested.emit("hurt")
+
+func _lift_rect(i: int, time: float) -> Rect2:
+	var lift: Dictionary = stage.lifts[i]
+	var cycle := sin(time * float(lift.speed) + float(lift.phase))
+	var travel := Vector2(0, 37.0 * cycle) if lift.vertical else Vector2(float(lift.span) * cycle, 0)
+	var origin: Vector2 = lift.center + travel - Vector2(float(lift.width) * 0.5, 0)
+	return Rect2(origin, Vector2(lift.width, 16))
+
+func _slime_position(slime: Dictionary) -> Vector2:
+	var mark: Vector2 = slime.at
+	var cycle := reduced_time * (3.2 if slime.purple else 1.9) + mark.x * 0.015
+	var hop := maxf(0.0, sin(cycle)) * 32.0 if slime.purple else 0.0
+	return mark + Vector2(sin(cycle * 0.58) * float(slime.range), -hop)
+
+func _burst(at: Vector2, tint: Color) -> void:
+	for i in 8:
+		var angle := i * TAU / 8.0
+		particles.append({"pos": at, "vel": Vector2.from_angle(angle) * (50.0 + (i % 3) * 22), "life": 0.45, "color": tint})
+
+func _update_particles(delta: float) -> void:
+	for item: Dictionary in particles.duplicate():
+		item.life -= delta
+		if item.life <= 0.0:
+			particles.erase(item)
+			continue
+		item.pos += item.vel * delta
+		item.vel.y += delta * 130.0
+
+func _draw() -> void:
+	if stage.is_empty():
+		return
+	var palette: Array = PALETTES[stage.zone]
+	_draw_sky(palette)
+	draw_set_transform(Vector2(-roundf(camera_x), 0))
+	for land: Rect2 in stage.land:
+		if land.end.x < camera_x or land.position.x > camera_x + 960.0:
+			continue
+		_draw_terrain(land)
+	for i in stage.lifts.size():
+		_draw_lift(i)
+	for spike: Rect2 in stage.spikes:
+		_draw_spikes(spike)
+	if stage.checkpoint != Vector2.ZERO and not showcase:
+		_draw_beacon(stage.checkpoint, checkpoint_lit, false)
+	if showcase:
+		draw_line(Vector2(0, 445), Vector2(960, 445), Color("#759b87"), 2)
+		_draw_beacon(Vector2(826, 450), true, true)
+	else:
+		_draw_beacon(stage.goal, true, true)
+	for coin: Vector2 in loose_coins:
+		if not showcase and absf(coin.x - camera_x - 480) < 525.0:
+			var frame := int(reduced_time * 11.0 + coin.x * 0.02) % 12
+			_sprite(COIN, Vector2(frame, 0), 16, Rect2(coin - Vector2(16, 16), Vector2(32, 32)))
+	for berry: Vector2 in fruit:
+		_sprite(FRUIT, Vector2(0, 2), 16, Rect2(berry - Vector2(16, 16), Vector2(32, 32)))
+	for slime: Dictionary in slimes:
+		var origin := _slime_position(slime)
+		var frame := int(reduced_time * (9.0 if slime.purple else 6.0)) % 4
+		_sprite(PURPLE if slime.purple else GREEN, Vector2(frame, 1 if slime.purple else 0), 24,
+			Rect2(origin - Vector2(24, 48), Vector2(48, 48)))
+	for item: Dictionary in particles:
+		var tint: Color = item.color
+		tint.a = minf(1.0, item.life * 4.0)
+		draw_rect(Rect2(item.pos.round(), Vector2(4, 4)), tint)
+	if invincible <= 0.0 or int(reduced_time * 18.0) % 2 == 0:
+		_draw_knight()
+
+func _draw_knight() -> void:
+	var running := absf(velocity.x) > 24.0
+	var cell := Vector2(int(reduced_time * 5.0) % 5, 0)
+	if not on_floor:
+		cell = Vector2(4, 2)
+	elif running:
+		cell = Vector2(int(reduced_time * 13.0) % 8, 2)
+	var sprite_scale := 3.0 if showcase else 2.45
+	var size_on_screen := 32.0 * sprite_scale
+	var origin := feet.round() - Vector2(size_on_screen * 0.5, 28.0 * sprite_scale)
+	if facing < 0:
+		draw_set_transform(Vector2(feet.x * 2.0 - roundf(camera_x), 0), 0.0, Vector2(-1, 1))
+	_sprite(KNIGHT, cell, 32, Rect2(origin, Vector2.ONE * size_on_screen))
+	draw_set_transform(Vector2(-roundf(camera_x), 0))
+
+func _draw_sky(palette: Array) -> void:
+	var sky_top := Color(palette[0])
+	var sky_bottom := Color(palette[1])
+	for band in 30:
+		draw_rect(Rect2(0, band * 18.0, 960, 18.5), sky_top.lerp(sky_bottom, band / 29.0))
+	var sun := Vector2(765 - camera_x * 0.025, 144 if showcase else 110)
+	if stage.zone != 1:
+		draw_circle(sun, 69 if showcase else 41, Color(palette[2]).darkened(0.22), true, -1, true)
+		draw_circle(sun, 62 if showcase else 36, Color(palette[2]), true, -1, true)
+		if stage.zone == 3:
+			draw_circle(sun + Vector2(9, -8), 29, sky_top, true, -1, true)
+	for i in 30:
+		var x := fposmod(i * 227.3 - camera_x * 0.09, 1030.0)
+		var y := 35.0 + fposmod(i * i * 13.8, 205.0)
+		var tint := Color(palette[2])
+		tint.a = 0.22 + float(i % 4) * 0.10
+		draw_rect(Rect2(roundf(x), roundf(y), 2 if i % 3 else 4, 2 if i % 3 else 4), tint)
+	for layer in 3:
+		var at := camera_x * (0.10 + layer * 0.14)
+		var spacing := 180.0 - layer * 25
+		var column := int(floor(at / spacing))
+		var offset := fposmod(at, spacing)
+		for i in range(-1, 9):
+			var pattern := posmod((column + i) * 47 + layer * 23, 81)
+			var x := i * spacing - offset
+			var y := 247.0 + layer * 53 - pattern
+			var ridge := PackedVector2Array([Vector2(x - 1, 540), Vector2(x - 1, y + 76), Vector2(x + spacing * 0.12, y + 48),
+				Vector2(x + spacing * 0.33, y + 48), Vector2(x + spacing * 0.52, y), Vector2(x + spacing * 0.69, y),
+				Vector2(x + spacing * 0.87, y + 55), Vector2(x + spacing + 1, y + 73), Vector2(x + spacing + 1, 540)])
+			draw_colored_polygon(ridge, Color(palette[3 + layer]))
+			if layer == 1 and stage.zone != 2:
+				_draw_ruin(Vector2(x + 52, y + 66), Color(palette[4]).darkened(0.16), pattern)
+	if stage.zone == 1:
+		for i in 13:
+			var x := fposmod(i * 171.0 - camera_x * 0.13, 1080.0) - 62.0
+			var depth := float(posmod(i * 37, 95)) + 71.0
+			var point := PackedVector2Array([Vector2(x, 0), Vector2(x + 102, 0),
+				Vector2(x + 77, depth * 0.62), Vector2(x + 59, depth), Vector2(x + 27, depth * 0.73)])
+			draw_colored_polygon(point, sky_top.darkened(0.26))
+			if i % 2 == 0:
+				var glint := Vector2(x + 59, depth + 9)
+				draw_rect(Rect2(glint, Vector2(3, 8)), Color("#8dcce078"))
+	elif stage.zone == 2:
+		for i in 8:
+			var x := fposmod(i * 173.0 + reduced_time * 7.0 - camera_x * 0.18, 1120.0) - 135.0
+			var y := 133.0 + fposmod(i * 67.0, 190.0)
+			var mist := Color("#c4d5cf55")
+			draw_rect(Rect2(x + 14, y - 7, 75, 7), mist)
+			draw_rect(Rect2(x, y, 124, 7), mist)
+			draw_rect(Rect2(x + 29, y + 7, 67, 5), mist)
+	elif stage.zone == 3:
+		for i in 10:
+			var x := fposmod(i * 134.0 - camera_x * 0.23, 1060.0) - 70.0
+			var height := float(posmod(i * 43, 144)) + 106.0
+			_draw_ruin(Vector2(x, 380), Color("#39243d"), int(height))
+	var mote := Color(palette[6])
+	for i in 17:
+		var x := fposmod(i * 179.0 + reduced_time * (6.0 + i % 3) - camera_x * 0.32, 970.0)
+		var y := 207.0 + fposmod(i * 63.1 - reduced_time * 8.0, 290.0)
+		mote.a = 0.25 + 0.23 * (sin(reduced_time * 1.7 + i) + 1.0)
+		draw_rect(Rect2(roundf(x), roundf(y), 2 + i % 3, 2 + i % 2), mote)
+
+func _draw_ruin(at: Vector2, ink: Color, pattern: int) -> void:
+	var height := 36.0 + pattern * 0.65
+	draw_rect(Rect2(at.x, at.y - height, 39, height + 66), ink)
+	for i in 3:
+		draw_rect(Rect2(at.x + i * 15, at.y - height - 10, 9, 10), ink)
+	draw_rect(Rect2(at.x + 16, at.y - height + 20, 7, 18), ink.lightened(0.20))
+
+func _draw_terrain(land: Rect2) -> void:
+	var first := maxi(0, int((camera_x - land.position.x) / 32.0) - 1)
+	var last := mini(int(land.size.x / 32.0), first + 34)
+	var col: int = GROUND_COLS[stage.zone]
+	var base_tint := Color("#ffffff")
+	for i in range(first, last):
+		var x := land.position.x + i * 32.0
+		draw_rect(Rect2(x, land.position.y + 23, 32, 230), Color(PALETTES[stage.zone][5]).darkened(0.32))
+		for row in range(1, 6):
+			if land.position.y + row * 32.0 >= 540.0:
+				break
+			var tint := base_tint.darkened(minf(0.78, 0.22 + row * 0.13))
+			var variant := col + 1 if stage.zone != 2 and (i + row * 3) % 7 == 0 else col
+			_sprite(TILE, Vector2(variant, 1), 16, Rect2(x, land.position.y + row * 32.0, 32, 32), tint)
+		_sprite(TILE, Vector2(col, 0), 16, Rect2(x, land.position.y, 32, 32))
+		if i > 0 and i < int(land.size.x / 32.0) - 1 and (i * 7 + int(land.position.x / 32.0)) % 19 == 0:
+			var prop := Vector2(5, 5) if stage.zone != 0 else Vector2(1, 6)
+			_sprite(TILE, prop, 16, Rect2(x + 8, land.position.y - 20, 20, 20), Color(1, 1, 1, 0.65))
+
+func _draw_lift(i: int) -> void:
+	var lift: Dictionary = stage.lifts[i]
+	var platform := _lift_rect(i, reduced_time)
+	var center: Vector2 = lift.center
+	var distance := 37.0 if lift.vertical else float(lift.span)
+	var path := Vector2(0, distance) if lift.vertical else Vector2(distance, 0)
+	draw_line(center - path + Vector2(0, 9), center + path + Vector2(0, 9), Color("#a9bb9e"), 2)
+	var row: int = TOP_PLATFORM_ROWS[stage.zone]
+	var piece := platform.size.x / 3.0
+	for j in 3:
+		_sprite(PLATFORM, Vector2(j, row), 16, Rect2(platform.position.x + j * piece, platform.position.y, piece, 33))
+	draw_rect(Rect2(platform.get_center() - Vector2(3, 0), Vector2(6, 4)), Color("#ffe6a3"))
+
+func _draw_spikes(area: Rect2) -> void:
+	for i in int(area.size.x / 16.0):
+		var x := area.position.x + 16.0 * i
+		var y := area.end.y
+		draw_colored_polygon(PackedVector2Array([Vector2(x, y), Vector2(x + 8, y - 14), Vector2(x + 16, y)]), Color("#321d39"))
+		draw_colored_polygon(PackedVector2Array([Vector2(x + 3, y - 1), Vector2(x + 8, y - 12), Vector2(x + 11, y - 1)]), Color("#eea7a0"))
+
+func _draw_beacon(at: Vector2, lit: bool, finish: bool) -> void:
+	var height := 86.0 if finish else 56.0
+	var tint := Color("#ffd075") if finish else Color("#9df2cb")
+	if not lit:
+		tint = Color("#71808d")
+	draw_rect(Rect2(at.x - 20, at.y - 8, 40, 8), Color("#2d2942"))
+	draw_rect(Rect2(at.x - 12, at.y - 18, 24, 12), Color("#49445f"))
+	draw_rect(Rect2(at.x - 5, at.y - height + 10, 10, height - 24), Color("#5a5369"))
+	draw_rect(Rect2(at.x - 5, at.y - height + 10, 3, height - 24), Color("#92837e"))
+	var lamp := at - Vector2(0, height)
+	if lit:
+		var pulse := sin(reduced_time * 4.0) * 4.0
+		draw_circle(lamp, 28.0 + pulse, Color(tint, 0.12))
+		draw_circle(lamp, 21.0 + pulse * 0.5, Color(tint, 0.16))
+	draw_colored_polygon(PackedVector2Array([lamp + Vector2(0, -15), lamp + Vector2(13, 0),
+		lamp + Vector2(0, 15), lamp + Vector2(-13, 0)]), tint.darkened(0.26))
+	draw_colored_polygon(PackedVector2Array([lamp + Vector2(0, -11), lamp + Vector2(7, 1),
+		lamp + Vector2(0, 9), lamp + Vector2(-7, 1)]), tint)
+
+func _sprite(texture: Texture2D, cell: Vector2, pixels: int, dest: Rect2, tint := Color.WHITE) -> void:
+	draw_texture_rect_region(texture, dest, Rect2(cell * pixels, Vector2.ONE * pixels), tint)

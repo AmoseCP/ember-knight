@@ -1,0 +1,60 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#0e1729">
+<title>星火骑士 · $GODOT_PROJECT_NAME</title>
+$GODOT_HEAD_INCLUDE
+<style>
+  * { box-sizing: border-box; }
+  html, body { margin: 0; background: #0e1729; color: #fff1d4; overflow: hidden; touch-action: none; }
+  #canvas { display: block; outline: none; }
+  #loading { position: fixed; inset: 0; display: grid; place-content: center; justify-items: center; gap: 18px; padding: 24px; text-align: center; font: 16px system-ui, sans-serif; background: #0e1729; }
+  #loading img { width: 64px; height: 64px; image-rendering: pixelated; }
+  progress { width: min(270px, 76vw); height: 8px; accent-color: #ffcf81; }
+</style>
+</head>
+<body>
+<canvas id="canvas" tabindex="0" aria-label="星火骑士 · Ember Knight"></canvas>
+<div id="loading" role="status" aria-live="polite">
+  <img data-game-icon alt="">
+  <span id="message">正在加载 · Loading</span>
+  <progress id="progress"></progress>
+</div>
+<noscript>请启用 JavaScript。 · Enable JavaScript to play.</noscript>
+<script src="$GODOT_URL"></script>
+<script>
+  const config = $GODOT_CONFIG;
+  const engine = new Engine(config);
+  const loading = document.querySelector("#loading");
+  const progress = document.querySelector("#progress");
+  const icon = document.querySelector('link[rel="icon"]');
+  const illustration = document.querySelector("[data-game-icon]");
+  if (icon) illustration.src = icon.href;
+  else illustration.remove();
+  function showFailure(error) {
+    console.error(error);
+    document.querySelector("#message").textContent =
+      "无法启动。请使用支持 WebGL 2 的浏览器重试。 · Could not start. Try a browser with WebGL 2 support.";
+    progress.remove();
+  }
+  const missing = Engine.getMissingFeatures({ threads: $GODOT_THREADS_ENABLED });
+  if (missing.length) {
+    showFailure(missing.join(", "));
+  } else {
+    engine.startGame({
+      onProgress(current, total) {
+        if (total > 0) {
+          progress.max = total;
+          progress.value = current;
+        }
+      }
+    }).then(() => {
+      loading.remove();
+      document.querySelector("#canvas").focus();
+    }).catch(showFailure);
+  }
+</script>
+</body>
+</html>

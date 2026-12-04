@@ -1,0 +1,4 @@
+.godot/
+release/*
+!release/.gdignore
+.DS_Store
