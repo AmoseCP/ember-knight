@@ -7,6 +7,7 @@ extends RefCounted
 
 const TILE_SIZE := 32.0
 const GROUND_Y := 480.0
+const Atlas := preload("res://game/atlas.gd")
 const Expansion := preload("res://game/expansion.gd")
 const STAGES_PER_ZONE := 5
 const ZONES := [["苔原", "Mosswild"], ["幽洞", "Hollowdeep"], ["风岭", "Windreach"], ["烬塔", "Ashspire"],
@@ -156,7 +157,9 @@ const STAGES := FIRST_STAGES + Expansion.STAGES
 
 static func build(index: int) -> Dictionary:
 	var stage: Dictionary = STAGES[index]
-	var result := {"name": stage.name, "zone": floori(float(index) / STAGES_PER_ZONE), "land": [], "decks": [],
+	var zone := floori(float(index) / STAGES_PER_ZONE)
+	var columns: Array = Atlas.TERRAIN_STYLES.get(stage.get("terrain", ""), Atlas.GROUND_COLUMNS[zone])
+	var result := {"name": stage.name, "zone": zone, "ground_columns": columns, "land": [], "decks": [],
 		"coins": [], "slimes": [], "spikes": [], "lifts": [], "fruit": [], "props": [],
 		"caches": [], "cascades": [], "path": [], "width": 960.0, "top": 0.0, "liquid": stage.get("liquid", "")}
 	var surfaces: Array[Rect2] = []

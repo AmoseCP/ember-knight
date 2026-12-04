@@ -8,21 +8,37 @@ const Game := preload("res://game/main.gd")
 
 var cells: Dictionary[Vector2i, bool] = {}
 var fruit_cells: Dictionary[Vector2i, bool] = {}
+var platform_cells: Dictionary[Vector2i, bool] = {}
+var enemy_colors: Dictionary[bool, bool] = {}
 var passed := true
 
 func _initialize() -> void:
-	for i in Levels.STAGES.size():
+	_run.call_deferred()
+
+func _run() -> void:
+	for i in range(Levels.FIRST_STAGES.size(), Levels.STAGES.size()):
 		_count_map_art(i)
-	_check_world_tiles()
-	_check_fruit()
+	_check_cells("World tile", Atlas.TEXTURE, cells)
+	_check_cells("Fruit", World.FRUIT, fruit_cells)
+	_check_cells("Platform", World.PLATFORM, platform_cells)
+	if not enemy_colors.has(false) or not enemy_colors.has(true):
+		_fail("Stages 21–40 must contain both green and purple slimes.")
 	_check_knight_idle()
+	await _check_expansion_audio_and_fonts()
 	_check_files()
+	await process_frame
+	await process_frame
 	quit(0 if passed else 1)
 
 func _count_map_art(index: int) -> void:
 	var stage := Levels.build(index)
-	for col: int in Atlas.GROUND_COLUMNS[stage.zone]:
+	for col: int in stage.ground_columns:
 		_count_region(Rect2i(col, 0, 1, 2))
+	if not stage.lifts.is_empty():
+		for col in range(3):
+			platform_cells[Vector2i(col, World.TOP_PLATFORM_ROWS[stage.zone])] = true
+	for enemy: Dictionary in stage.slimes:
+		enemy_colors[enemy.purple] = true
 	for deck: Dictionary in stage.decks:
 		if deck.material.begins_with("rope"):
 			var row: int = Atlas.ROPE_ROWS.get(deck.material, stage.zone % 3)
@@ -63,25 +79,67 @@ func _populated_cells(path: String) -> Array[Vector2i]:
 				found.append(Vector2i(floori(float(x) / Atlas.TILE), floori(float(y) / Atlas.TILE)))
 	return found
 
-func _check_world_tiles() -> void:
-	var populated := _populated_cells(Atlas.TEXTURE.resource_path)
+func _check_cells(kind: String, texture: Texture2D, assigned: Dictionary) -> void:
+	var populated := _populated_cells(texture.resource_path)
 	var used := 0
 	for cell in populated:
-		if cells.has(cell):
+		if assigned.has(cell):
 			used += 1
 		else:
-			_fail("World tile missing from the maps: %s" % cell)
-	print("World tiles assigned to maps: %d/%d" % [used, populated.size()])
+			_fail("%s cell missing from stages 21–40: %s" % [kind, cell])
+	print("%s cells in stages 21–40: %d/%d" % [kind, used, populated.size()])
 
-func _check_fruit() -> void:
-	var populated := _populated_cells(World.FRUIT.resource_path)
-	var used := 0
-	for cell in populated:
-		if fruit_cells.has(cell):
-			used += 1
-		else:
-			_fail("Fruit sprite missing from the maps: %s" % cell)
-	print("Fruit assigned to maps: %d/%d" % [used, populated.size()])
+func _check_expansion_audio_and_fonts() -> void:
+	var game := Game.new()
+	root.add_child(game)
+	game.sound_on = true
+	game._start_stage(Levels.FIRST_STAGES.size())
+	var world = game.world
+	world.set_physics_process(false)
+	if not game.music.playing or game.music.stream.data != Game.MUSIC.data:
+		_fail("The in-level music track did not start in stage 21.")
+
+	var fonts := {}
+	for child in game.overlay.get_children():
+		if child is Label:
+			fonts[child.get_theme_font("font")] = true
+	for font in [Game.PIXEL, Game.PIXEL_REGULAR, Game.LOCAL_FONT]:
+		if not fonts.has(font):
+			_fail("Font missing from the stage 21 HUD: " + font.resource_path)
+
+	world._step(1.0 / 60.0, 0.0, true, false)
+	_touch(world, world.loose_coins.front())
+	_touch(world, world.caches.front().at)
+	world.health = 2
+	_touch(world, world.fruit.front().at)
+	var target: Vector2 = world._slime_position(world.slimes.front())
+	world.feet = target - Vector2(0, 19)
+	world.velocity.y = 100.0
+	world._interact(target - Vector2(0, 30))
+	var spike: Rect2 = world.stage.spikes.front()
+	world.feet = Vector2(spike.get_center().x, spike.end.y)
+	world.velocity = Vector2.ZERO
+	world._interact(world.feet)
+
+	var effects := {}
+	for child in game.get_children():
+		if child is AudioStreamPlayer and child != game.music and child.playing:
+			effects[child.stream] = true
+	for key in Game.SOUNDS:
+		if not effects.has(Game.SOUNDS[key]):
+			_fail("No in-level playback for stage 21 sound: " + key)
+	print("Stage 21 HUD and gameplay coverage: %d fonts, %d sound effects, 1 music track" %
+		[fonts.size(), effects.size()])
+	for child in game.get_children():
+		if child is AudioStreamPlayer:
+			child.stop()
+	# Give the headless audio driver time to release stopped streams.
+	await create_timer(1.0).timeout
+	game.queue_free()
+
+func _touch(world: Node2D, at: Vector2) -> void:
+	world.feet = at + Vector2(0, 15)
+	world._interact(world.feet)
 
 func _check_files() -> void:
 	var resources := [Atlas.TEXTURE, World.PLATFORM, World.KNIGHT, World.COIN, World.FRUIT, World.GREEN,

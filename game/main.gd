@@ -2,7 +2,7 @@ extends Node2D
 
 const Levels := preload("res://game/levels.gd")
 const World := preload("res://game/world.gd")
-const BRAND := preload("res://assets/brand/ember.png")
+const BRAND := World.BRAND
 const PIXEL := preload("res://assets/fonts/PixelOperator8-Bold.ttf")
 const PIXEL_REGULAR := preload("res://assets/fonts/PixelOperator8.ttf")
 const LOCAL_FONT := preload("res://assets/fonts/EmberSans.otf")
@@ -367,8 +367,10 @@ func _play_screen() -> void:
 	_box(Rect2(23, 18, 914, 67), PANEL, Color("#5d767d"), 10)
 	var zone: String = Levels.ZONES[world.stage.zone][language]
 	var title: String = world.stage.name[language]
-	var counter := _label("%02d/%02d" % [stage_index + 1, Levels.STAGES.size()], Rect2(43, 25, 74, 22), 12, GOLD)
+	var counter := _label("%02d" % (stage_index + 1), Rect2(43, 25, 28, 22), 12, GOLD)
 	counter.add_theme_font_override("font", PIXEL)
+	var total := _label("/%02d" % Levels.STAGES.size(), Rect2(69, 25, 46, 22), 12, MUTED)
+	total.add_theme_font_override("font", PIXEL_REGULAR)
 	_label(zone, Rect2(118, 24, 230, 22), 14, MOSS)
 	_label(title, Rect2(42, 46, 305, 31), 23, PAPER)
 	hud = _label("", Rect2(370, 25, 340, 38), 17, GOLD)

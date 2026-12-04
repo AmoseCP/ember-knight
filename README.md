@@ -49,6 +49,6 @@ godot --headless --path . --export-release SteamOS release/steamos/EmberKnight.x
 
 关卡布局在 `game/levels.gd`。角色、地形、音效、音乐和像素字体来自 CC0 素材包 [Brackeys’ Platformer Bundle](https://brackeysgames.itch.io/brackeys-platformer-bundle)。中文界面字库是 Noto Sans CJK SC 的子集，许可证见 [OFL-EmberSans.txt](assets/fonts/OFL-EmberSans.txt)。
 
-扩展地图在 `game/expansion.gd`，场景组合图块在 `game/atlas.gd`。导入项目后，可以运行 `godot --headless --path . --script res://tests/check_assets.gd` 检查图块、水果和资源文件的覆盖。
+扩展地图在 `game/expansion.gd`，场景组合图块在 `game/atlas.gd`。导入项目后，可以运行 `godot --headless --path . --script res://tests/check_assets.gd`，单独核验第 21–40 关的图块、水果和平台造型，并测试第 21 关的字体、背景音乐与游戏音效。
 
 发布正式 GitHub Release 时上传 `EmberKnight-Web.zip`。GitHub Actions 会将同一份 Web 构建发布到 Pages。

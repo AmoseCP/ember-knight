@@ -11,6 +11,7 @@ const TILE_SIZE := 32
 const FLUID_SURFACE := 496.0
 const Atlas := preload("res://game/atlas.gd")
 const TILE := Atlas.TEXTURE
+const BRAND := preload("res://assets/brand/ember.png")
 const PLATFORM := preload("res://assets/sprites/platforms.png")
 const KNIGHT := preload("res://assets/sprites/knight.png")
 const KNIGHT_IDLE := preload("res://game/knight_idle.tres")
@@ -213,7 +214,7 @@ func _interact(before: Vector2) -> void:
 			caches.erase(cache)
 			collected += 1
 			_burst(cache.at, Color("#ffd17a"))
-			sound_requested.emit("coin")
+			sound_requested.emit("tap")
 			changed.emit()
 	for pickup: Dictionary in fruit.duplicate():
 		if health < 3 and center.distance_squared_to(pickup.at) < 31.0 * 31.0:
@@ -499,7 +500,7 @@ func _draw_terrain(land: Rect2) -> void:
 	var last := mini(int(land.size.x / TILE_SIZE), first + 34)
 	var top_row := maxi(0, floori((camera_y - land.position.y) / TILE_SIZE) - 1)
 	var bottom_row := mini(ceili(land.size.y / TILE_SIZE), ceili((camera_y + 540.0 - land.position.y) / TILE_SIZE))
-	var columns: Array = Atlas.GROUND_COLUMNS[stage.zone]
+	var columns: Array = stage.ground_columns
 	for i in range(first, last):
 		var x := land.position.x + i * TILE_SIZE
 		for row in range(top_row, bottom_row):
@@ -525,7 +526,7 @@ func _draw_deck(deck: Rect2, material: String) -> void:
 				_sprite(PLATFORM, Vector2(i % 3, 0), 16, Rect2(x + i * TILE_SIZE, y, TILE_SIZE, TILE_SIZE))
 			draw_rect(Rect2(x + width * 0.5 - 6, y + 14, 12, 12), Color("#3e664e"))
 		"stone", "snow":
-			var col: int = 7 if material == "snow" else Atlas.GROUND_COLUMNS[stage.zone][0]
+			var col: int = 7 if material == "snow" else stage.ground_columns[0]
 			for i in int(width / TILE_SIZE):
 				_sprite(TILE, Vector2(col, 0), 16, Rect2(x + i * TILE_SIZE, y, TILE_SIZE, 17), Color("#ded6ce"))
 			draw_rect(Rect2(x + 5, y + 15, width - 10, 5), Color("#423951"))
@@ -655,6 +656,9 @@ func _draw_beacon(at: Vector2, lit: bool, finish: bool) -> void:
 		var pulse := sin(reduced_time * 4.0) * 4.0
 		draw_circle(lamp, 28.0 + pulse, Color(tint, 0.12))
 		draw_circle(lamp, 21.0 + pulse * 0.5, Color(tint, 0.16))
+	if finish:
+		draw_texture_rect(BRAND, Rect2(lamp - Vector2(22, 22), Vector2(44, 44)), false)
+		return
 	draw_colored_polygon(PackedVector2Array([lamp + Vector2(0, -15), lamp + Vector2(13, 0),
 		lamp + Vector2(0, 15), lamp + Vector2(-13, 0)]), tint.darkened(0.26))
 	draw_colored_polygon(PackedVector2Array([lamp + Vector2(0, -11), lamp + Vector2(7, 1),

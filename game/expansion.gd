@@ -99,7 +99,7 @@ const STAGES := [
 		"cascades": [[13,0,3,1],[48,0,3,1]], "fruit_art": [[0,6,0,2],[2,2,1,2],[6,2,2,2]],
 		"potions": [[5,3,0,8]], "caches": [[1,3,6,2],[4,2,2,2]]},
 	# Descend on the first elevator and climb back up on the second.
-	{"name": ["镜面升降井", "Mirror Lift"], "surfaces": [[0,9,15],[12,5,13,"snow"],[24,6,5,"snow"],
+	{"name": ["镜面升降井", "Mirror Lift"], "terrain": "blue_ice", "surfaces": [[0,9,15],[12,5,13,"snow"],[24,6,5,"snow"],
 		[33,10,4],[46,5,7,"beam"],[54,5,10,"snow"],[64,8,15],[76,9,16]],
 		"route": [0,1,-1,2,3,4,5,-2,6,7], "checkpoint": [3,3],
 		"lifts": [[20,9,3,2,-4],[61,12,2.5,2,3]], "liquid": "cold_water",
