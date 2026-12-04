@@ -16,7 +16,7 @@ func _initialize() -> void:
 	_run.call_deferred()
 
 func _run() -> void:
-	for i in range(Levels.FIRST_STAGES.size(), Levels.STAGES.size()):
+	for i in range(Levels.FIRST_STAGES.size(), Levels.CORE_STAGES.size()):
 		_count_map_art(i)
 	_check_cells("World tile", Atlas.TEXTURE, cells)
 	_check_cells("Fruit", World.FRUIT, fruit_cells)

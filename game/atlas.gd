@@ -4,7 +4,7 @@ extends RefCounted
 
 const TEXTURE := preload("res://assets/sprites/world_tileset.png")
 const TILE := 16
-const GROUND_COLUMNS := [[0,1],[2,3],[6,8],[4,5],[0,1],[2,3],[7,8],[4,5]]
+const GROUND_COLUMNS := [[0,1],[2,3],[6,8],[4,5],[0,1],[2,3],[7,8],[4,5],[0,1],[2,3],[7,8],[4,5]]
 const TERRAIN_STYLES := {"blue_ice": [6, 8]}
 const ROPE_ROWS := {"rope_moss": 0, "rope_sand": 1, "rope_ash": 2}
 

@@ -7,6 +7,9 @@ signal sound_requested(event: String)
 const RUN := 270.0
 const JUMP := 530.0
 const GRAVITY := 1270.0
+const CAP_JUMP := 680.0
+const FLIGHT_TIME := 1.60
+const FLIGHT_SPEED := 325.0
 const TILE_SIZE := 32
 const FLUID_SURFACE := 496.0
 const Atlas := preload("res://game/atlas.gd")
@@ -29,9 +32,14 @@ const PALETTES := [
 	["#372b49","#a97769","#ffe2aa","#9b6d64","#805960","#654657","#f7bd78"],
 	["#1d3256","#739cb0","#e2f1fb","#597d9c","#466282","#354e71","#a9e2fb"],
 	["#321d47","#985174","#ffe3a0","#744164","#633653","#49294b","#f3a3cb"],
+	["#17313b","#6a946f","#ffe5a6","#47736b","#375f58","#294b55","#c9e899"],
+	["#3b416d","#9cb6bb","#fff0cf","#7c92ae","#677b9b","#486783","#f7d9ab"],
+	["#242c50","#7bb3c8","#e1fbfa","#5c8da7","#426f8e","#365976","#8fdfed"],
+	["#3a214a","#a4607e","#ffe5a2","#834965","#6b395c","#492a55","#ffc18a"],
 ]
-const SKY_KINDS := [0, 1, 2, 3, 0, 0, 2, 3]
-const TOP_PLATFORM_ROWS := [0, 1, 3, 2, 0, 1, 3, 2]
+const SKY_KINDS := [0, 1, 2, 3, 0, 0, 2, 3, 0, 2, 2, 3]
+const TOP_PLATFORM_ROWS := [0, 1, 3, 2, 0, 1, 3, 2, 0, 3, 3, 2]
+const CAP_ROWS := {"rose": 5, "gold": 6, "plum": 7, "mint": 8}
 
 var stage: Dictionary
 var active := false
@@ -56,6 +64,8 @@ var hurt_flash := 0.0
 var roll_time := 0.0
 var defeat_time := 0.0
 var defeat_position := Vector2.ZERO
+var flight_energy := 0.0
+var flying := false
 var loose_coins: Array
 var caches: Array
 var fruit: Array
@@ -86,6 +96,8 @@ func load_stage(layout: Dictionary, preview := false) -> void:
 	hurt_flash = 0.0
 	roll_time = 0.0
 	defeat_time = 0.0
+	flying = false
+	flight_energy = FLIGHT_TIME if stage.flight else 0.0
 	loose_coins = stage.coins.duplicate()
 	caches = stage.caches.duplicate()
 	fruit = stage.fruit.duplicate()
@@ -97,9 +109,9 @@ func load_stage(layout: Dictionary, preview := false) -> void:
 
 func _physics_process(delta: float) -> void:
 	_step(delta, Input.get_axis("walk_left", "walk_right"),
-		Input.is_action_just_pressed("leap"), Input.is_action_just_released("leap"))
+		Input.is_action_just_pressed("leap"), Input.is_action_just_released("leap"), Input.is_action_pressed("leap"))
 
-func _step(delta: float, direction: float, jump_pressed: bool, jump_released: bool) -> void:
+func _step(delta: float, direction: float, jump_pressed: bool, jump_released: bool, jump_held := false) -> void:
 	if stage.is_empty() or not (active or showcase):
 		return
 	var old_time := reduced_time
@@ -112,10 +124,9 @@ func _step(delta: float, direction: float, jump_pressed: bool, jump_released: bo
 	hurt_flash = maxf(0.0, hurt_flash - delta)
 	roll_time = maxf(0.0, roll_time - delta)
 	defeat_time = maxf(0.0, defeat_time - delta)
+	var grounded_for_input := on_floor
 	if direction != 0:
 		facing = signf(direction)
-	velocity.x = move_toward(velocity.x, direction * RUN, (2400.0 if on_floor else 1750.0) * delta)
-
 	if jump_pressed:
 		buffered = 0.13
 	else:
@@ -125,15 +136,25 @@ func _step(delta: float, direction: float, jump_pressed: bool, jump_released: bo
 	if riding >= 0:
 		feet += _lift_rect(riding, reduced_time).position - _lift_rect(riding, old_time).position
 	if buffered > 0.0 and coyote > 0.0:
-		velocity.y = -JUMP
+		var spring: bool = riding >= 0 and not stage.lifts[riding].cap.is_empty()
+		velocity.y = -CAP_JUMP if spring else -JUMP
 		coyote = 0.0
 		buffered = 0.0
 		on_floor = false
 		riding = -1
-		sound_requested.emit("jump")
+		if spring:
+			_burst(feet, Color("#f6ab9d"))
+		sound_requested.emit("heal" if spring else "jump")
 	if jump_released and velocity.y < -215.0:
 		velocity.y = -215.0
 
+	var was_flying := flying
+	_update_flight(delta, jump_held)
+	if flying and not was_flying:
+		buffered = 0.0
+		sound_requested.emit("heal")
+	velocity.x = move_toward(velocity.x, direction * (FLIGHT_SPEED if flying else RUN),
+		(2400.0 if grounded_for_input else 1750.0) * delta)
 	var before := feet
 	feet.x = clampf(feet.x + velocity.x * delta, 14.0, stage.width - 14.0)
 	for land: Rect2 in stage.land:
@@ -145,8 +166,12 @@ func _step(delta: float, direction: float, jump_pressed: bool, jump_released: bo
 				feet.x = land.end.x + 9.0
 				velocity.x = 0.0
 
-	velocity.y = minf(760.0, velocity.y + GRAVITY * delta)
+	if not flying:
+		velocity.y = minf(760.0, velocity.y + GRAVITY * delta)
 	feet.y += velocity.y * delta
+	if stage.flight and feet.y < stage.top + 88.0:
+		feet.y = stage.top + 88.0
+		velocity.y = maxf(0.0, velocity.y)
 	on_floor = false
 	riding = -1
 	if velocity.y >= 0.0:
@@ -157,6 +182,9 @@ func _step(delta: float, direction: float, jump_pressed: bool, jump_released: bo
 			_try_land(surface, surface.position.y, before.y, -1)
 		for i in stage.lifts.size():
 			_try_land(_lift_rect(i, reduced_time), _lift_rect(i, old_time).position.y, before.y, i)
+	if on_floor and stage.flight:
+		flight_energy = FLIGHT_TIME
+		flying = false
 
 	if feet.y > (565.0 if stage.liquid.is_empty() else FLUID_SURFACE + 12.0):
 		_recover()
@@ -165,6 +193,23 @@ func _step(delta: float, direction: float, jump_pressed: bool, jump_released: bo
 		_interact(before)
 	camera_x = lerpf(camera_x, _camera_x_target(), minf(1.0, delta * 8.0))
 	camera_y = lerpf(camera_y, _camera_y_target(), minf(1.0, delta * 8.0))
+
+func _update_flight(delta: float, jump_held: bool) -> void:
+	if not stage.flight or on_floor:
+		flying = false
+		return
+	var in_draft := false
+	for column: Rect2 in stage.drafts:
+		if column.has_point(feet - Vector2(0, 16)):
+			in_draft = true
+			break
+	if in_draft:
+		flight_energy = minf(FLIGHT_TIME, flight_energy + delta * 0.95)
+	flying = jump_held and flight_energy > 0.0 and (flying or velocity.y >= -48.0)
+	if flying:
+		if not in_draft:
+			flight_energy = maxf(0.0, flight_energy - delta)
+		velocity.y = move_toward(velocity.y, -185.0 if in_draft else -147.0, 1180.0 * delta)
 
 func _camera_x_target() -> float:
 	return clampf(feet.x - 480.0 + velocity.x * 0.38, 0.0, stage.width - 960.0)
@@ -292,6 +337,8 @@ func _recover() -> void:
 	coyote = 0.0
 	buffered = 0.0
 	invincible = 0.65
+	flying = false
+	flight_energy = FLIGHT_TIME if stage.flight else 0.0
 	sound_requested.emit("hurt")
 
 func _lift_rect(i: int, time: float) -> Rect2:
@@ -332,6 +379,9 @@ func _draw() -> void:
 	_draw_sky(palette)
 	draw_set_transform(_camera_offset())
 	var visible_area := Rect2(Vector2(camera_x, camera_y), Vector2(960, 540)).grow(64)
+	for column: Rect2 in stage.drafts:
+		if visible_area.intersects(column):
+			_draw_draft(column)
 	for cascade: Dictionary in stage.cascades:
 		var area := Rect2(cascade.origin, Vector2(cascade.width * TILE_SIZE, 7 * TILE_SIZE))
 		if visible_area.intersects(area):
@@ -395,8 +445,31 @@ func _draw() -> void:
 		var frame := clampi(3 - floori(defeat_time * 10.0), 0, 3)
 		_sprite(KNIGHT, Vector2(frame, 7), 32,
 			Rect2(defeat_position - Vector2(39, 68.5), Vector2(78, 78)), Color(1, 1, 1, minf(1.0, defeat_time * 4.0)))
+	if flying:
+		_draw_wings()
 	if hurt_flash > 0.0 or invincible <= 0.0 or int(reduced_time * 18.0) % 2 == 0:
 		_draw_knight()
+
+func _draw_wings() -> void:
+	var origin := feet.round() - Vector2(0, 28)
+	var flap := sin(reduced_time * 28.0) * 12.0
+	for side in [-1, 1]:
+		var reach := Vector2(side * 45, -18 + flap)
+		var fan := PackedVector2Array([origin + Vector2(0, 8), origin + Vector2(side * 16, -14),
+			origin + reach, origin + reach + Vector2(-side * 8, 12), origin + Vector2(side * 19, 9)])
+		draw_colored_polygon(fan, Color("#ffdd9ad6"))
+		draw_line(origin + Vector2(side * 9, 4), origin + reach, Color("#fff4d9"), 2)
+		draw_line(origin + Vector2(side * 20, 8), origin + reach + Vector2(-side * 11, 9), Color("#ffc27b"), 2)
+
+func _draw_draft(column: Rect2) -> void:
+	draw_rect(column, Color("#b3e3ef18"))
+	draw_rect(Rect2(column.position, Vector2(2, column.size.y)), Color("#b6f0f64c"))
+	draw_rect(Rect2(column.end.x - 2, column.position.y, 2, column.size.y), Color("#b6f0f64c"))
+	for i in range(17):
+		var altitude := fposmod(i * 31.0 + reduced_time * (40.0 + i % 5 * 9.0), column.size.y)
+		var x := column.position.x + fposmod(i * 41.0 + 9.0, column.size.x - 8.0)
+		var y := column.end.y - altitude
+		draw_rect(Rect2(roundf(x), roundf(y), 2, 6.0 + (i % 4) * 3.0), Color("#cbf4f580"))
 
 func _draw_knight() -> void:
 	var texture: Texture2D = KNIGHT
@@ -626,6 +699,12 @@ func _draw_lift(i: int) -> void:
 	var platform := _lift_rect(i, reduced_time)
 	var center: Vector2 = lift.center
 	var rail: Vector2 = lift.travel
+	if not lift.cap.is_empty():
+		draw_line(center - rail + Vector2(0, 18), center + rail + Vector2(0, 18), Color("#cfbba769"), 2)
+		var atlas_row: int = CAP_ROWS[lift.cap]
+		Atlas.draw_tile(self, Vector2(7, atlas_row), Rect2(platform.position, Vector2(platform.size.x, 58)))
+		draw_line(platform.position + Vector2(7, 1), platform.position + Vector2(platform.size.x - 7, 1), Color("#ffe6b4"), 2)
+		return
 	draw_line(center - rail + Vector2(0, 9), center + rail + Vector2(0, 9), Color("#a9bb9e"), 2)
 	for at in [center - rail + Vector2(0, 9), center + rail + Vector2(0, 9)]:
 		draw_rect(Rect2(at - Vector2(4, 4), Vector2(8, 8)), Color("#dcc7a0"))

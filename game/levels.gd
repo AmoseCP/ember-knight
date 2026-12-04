@@ -9,9 +9,11 @@ const TILE_SIZE := 32.0
 const GROUND_Y := 480.0
 const Atlas := preload("res://game/atlas.gd")
 const Expansion := preload("res://game/expansion.gd")
+const SkyTrails := preload("res://game/sky_trails.gd")
 const STAGES_PER_ZONE := 5
 const ZONES := [["苔原", "Mosswild"], ["幽洞", "Hollowdeep"], ["风岭", "Windreach"], ["烬塔", "Ashspire"],
-	["花果谷", "Orchard Vale"], ["琥珀洲", "Amber Reach"], ["霜镜湖", "Frostmirror"], ["虹火遗迹", "Prism Ruins"]]
+	["花果谷", "Orchard Vale"], ["琥珀洲", "Amber Reach"], ["霜镜湖", "Frostmirror"], ["虹火遗迹", "Prism Ruins"],
+	["菌语林", "Sporewood"], ["浮羽湾", "Feather Havens"], ["冰穹", "Glacier Canopy"], ["暮翼群岛", "Twilight Isles"]]
 
 const FIRST_STAGES := [
 	# A walkable grove, two low steps, and a short bridge into the first ruin.
@@ -153,7 +155,8 @@ const FIRST_STAGES := [
 		"slimes": [[2,2,1],[3,6,1],[5,2,1],[7,2,1],[9,2,1],[10,7,1]],
 		"props": [[6,1,"furnace"],[26,6,"arch"],[52,8,"furnace"],[62,15,"chain"],[71,20,"banner"],[84,22,"arch"]]},
 ]
-const STAGES := FIRST_STAGES + Expansion.STAGES
+const CORE_STAGES := FIRST_STAGES + Expansion.STAGES
+const STAGES := CORE_STAGES + SkyTrails.STAGES
 
 static func build(index: int) -> Dictionary:
 	var stage: Dictionary = STAGES[index]
@@ -161,7 +164,8 @@ static func build(index: int) -> Dictionary:
 	var columns: Array = Atlas.TERRAIN_STYLES.get(stage.get("terrain", ""), Atlas.GROUND_COLUMNS[zone])
 	var result := {"name": stage.name, "zone": zone, "ground_columns": columns, "land": [], "decks": [],
 		"coins": [], "slimes": [], "spikes": [], "lifts": [], "fruit": [], "props": [],
-		"caches": [], "cascades": [], "path": [], "width": 960.0, "top": 0.0, "liquid": stage.get("liquid", "")}
+		"caches": [], "cascades": [], "path": [], "width": 960.0, "top": 0.0, "liquid": stage.get("liquid", ""),
+		"flight": stage.get("flight", false), "drafts": []}
 	var surfaces: Array[Rect2] = []
 	for row: Array in stage.surfaces:
 		var top := _point(row[0], row[2])
@@ -182,9 +186,17 @@ static func build(index: int) -> Dictionary:
 	for row: Array in stage.get("lifts", []):
 		var center := _point(row[0], row[1])
 		var travel := Vector2(row[3], -row[4]) * TILE_SIZE
+		var cap: String = row[5] if row.size() > 5 else ""
 		result.lifts.append({"center": center, "travel": travel, "width": row[2] * TILE_SIZE,
-			"phase": float(result.lifts.size()) * 1.7, "speed": minf(1.78, 1.20 + (index - 10) * 0.055)})
+			"phase": float(result.lifts.size()) * 1.7, "speed": minf(1.45 if not cap.is_empty() else 1.78,
+				1.20 + (index - 10) * 0.055), "cap": cap})
 		result.top = minf(result.top, center.y - absf(travel.y) - 285.0)
+	for row: Array in stage.get("drafts", []):
+		var top := _point(row[0], row[1] + row[3])
+		result.drafts.append(Rect2(top, Vector2(row[2], row[3]) * TILE_SIZE))
+		result.top = minf(result.top, top.y - 120.0)
+	for row: Array in stage.get("coins_air", []):
+		result.coins.append(_point(row[0], row[1]))
 
 	for row: Array in stage.get("spikes", []):
 		var origin := _anchor(surfaces, row)

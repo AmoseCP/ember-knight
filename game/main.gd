@@ -34,6 +34,9 @@ const HINTS := {
 	10: ["等平台靠近再跳上去，搭到对岸附近再起跳。", "Jump onto the platform as it approaches, then ride it across."],
 	20: ["触碰带符号的方块，可取出里面的金币。", "Touch symbol blocks to collect the coins inside."],
 	25: ["水果恢复一点生命，药水恢复两点。", "Fruit restores one heart. Potions restore two."],
+	40: ["踏上移动蘑菇再跳，可以弹得更高。", "Jump from a moving mushroom to spring higher."],
+	45: ["起跳后继续按住跳跃键飞行，松开下降，落地补满。", "Hold Jump through takeoff to fly. Release to descend. Land to refill."],
+	47: ["飞进发亮的风柱可补充飞行能量。", "Fly into glowing updrafts to recharge your wings."],
 }
 
 var world: Node2D
@@ -41,6 +44,7 @@ var overlay: Control
 var music: AudioStreamPlayer
 var hud: Label
 var hud_progress: ProgressBar
+var flight_meter: ProgressBar
 var mode := "home"
 var language := 0
 var unlocked := 0
@@ -165,6 +169,8 @@ func _refresh_controls_hint() -> void:
 func _process(_delta: float) -> void:
 	if is_instance_valid(hud_progress):
 		hud_progress.value = 1.0 if mode == "clear" else world.path_progress()
+	if is_instance_valid(flight_meter):
+		flight_meter.value = world.flight_energy
 
 func _load_save() -> void:
 	var config := ConfigFile.new()
@@ -180,6 +186,9 @@ func _load_save() -> void:
 	var legacy: Variant = config.get_value("progress", "best", {})
 	if unlocked == original_final and (best.has(original_final) or (legacy is Dictionary and legacy.has(original_final))):
 		unlocked = original_final + 1
+	var second_final := Levels.CORE_STAGES.size() - 1
+	if unlocked == second_final and best.has(second_final):
+		unlocked = second_final + 1
 
 func _save() -> void:
 	var config := ConfigFile.new()
@@ -278,6 +287,7 @@ func _render(preferred_focus := &"") -> void:
 	first_button = null
 	hud = null
 	hud_progress = null
+	flight_meter = null
 	controls_hint = null
 	match mode:
 		"home":
@@ -305,7 +315,8 @@ func _home_screen() -> void:
 	icon.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	_place(icon, Rect2(61, 62, 56, 56))
 	_label(_say("星火骑士", "EMBER KNIGHT"), Rect2(62, 125, 427, 65), 46 if language == 0 else 39, PAPER)
-	_label(_say("穿越八个区域，点亮 %d 座信标。", "Relight %d beacons across eight regions.") % Levels.STAGES.size(),
+	_label(_say("穿越 %d 个区域，点亮 %d 座信标。", "Explore %d regions and relight %d beacons.") %
+		[Levels.ZONES.size(), Levels.STAGES.size()],
 		Rect2(65, 197, 424, 39), 19, MOSS)
 	_box(Rect2(65, 254, 426, 1), Color("#5b776f"))
 	var play := _button(_say("继续 · 第 %02d 关" % (unlocked + 1), "Continue · Stage %02d" % (unlocked + 1)) if unlocked > 0 else _say("开始冒险", "Start Adventure"),
@@ -354,7 +365,7 @@ func _level_screen() -> void:
 		if not has_playable_stage and page == level_page:
 			first_button = tab
 	if using_gamepad:
-		_label("LB / RB", Rect2(661, 432, 200, 49), 16, MUTED)
+		_label("LB / RB", Rect2(798, 432, 87, 49), 16, MUTED)
 	_button(_say("返回标题", "Back"), Rect2(60, 432, 190, 49), _home)
 	_options(625, 45)
 
@@ -382,6 +393,16 @@ func _play_screen() -> void:
 	hud_progress.add_theme_stylebox_override("background", _style(Color("#354656"), Color.TRANSPARENT, 3))
 	hud_progress.add_theme_stylebox_override("fill", _style(GOLD, Color.TRANSPARENT, 3))
 	_place(hud_progress, Rect2(370, 64, 306, 5))
+	if world.stage.flight:
+		_label(_say("飞行", "Flight"), Rect2(690, 26, 109, 28), 14, MOSS)
+		flight_meter = ProgressBar.new()
+		flight_meter.max_value = World.FLIGHT_TIME
+		flight_meter.step = 0.0
+		flight_meter.show_percentage = false
+		flight_meter.mouse_filter = Control.MOUSE_FILTER_IGNORE
+		flight_meter.add_theme_stylebox_override("background", _style(Color("#354656"), Color.TRANSPARENT, 3))
+		flight_meter.add_theme_stylebox_override("fill", _style(Color("#b0e9e8"), Color.TRANSPARENT, 3))
+		_place(flight_meter, Rect2(690, 64, 104, 5))
 	_button(_say("暂停", "Pause"), Rect2(815, 29, 101, 44), _pause, false, mode != "play", 16, false)
 	_refresh_hud()
 	if mode != "play":
@@ -389,10 +410,12 @@ func _play_screen() -> void:
 	if has_touch:
 		_touch_button("◀", "walk_left", Rect2(22, 449, 72, 72))
 		_touch_button("▶", "walk_right", Rect2(108, 449, 72, 72))
-		_touch_button(_say("跳", "Jump"), "leap", Rect2(850, 449, 87, 72))
-	elif HINTS.has(stage_index):
-		_box(Rect2(24, 489, 570, 33), PANEL, Color("#5d767d"), 5)
-		controls_hint = _label("", Rect2(36, 489, 545, 33), 14, PAPER)
+		var jump_caption := _say("跳 / 飞", "Jump / Fly") if world.stage.flight else _say("跳", "Jump")
+		_touch_button(jump_caption, "leap", Rect2(834, 449, 103, 72))
+	if HINTS.has(stage_index) and (not has_touch or stage_index >= Levels.CORE_STAGES.size()):
+		var frame := Rect2(198, 489, 615, 33) if has_touch else Rect2(24, 489, 570, 33)
+		_box(frame, PANEL, Color("#5d767d"), 5)
+		controls_hint = _label("", frame.grow_individual(-12, 0, -12, 0), 14, PAPER)
 
 func _refresh_hud() -> void:
 	if not is_instance_valid(hud):
@@ -403,10 +426,10 @@ func _refresh_hud() -> void:
 
 func _touch_button(caption: String, action: String, rect: Rect2) -> void:
 	_box(rect, Color("#14243bd4"), Color("#b5cabc"), 12)
-	var title := _label(caption, rect, 22, PAPER)
+	var title := _label(caption, rect, 18 if caption.length() > 5 else 22, PAPER)
 	title.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 	var control := TouchScreenButton.new()
-	control.position = rect.position
+	control.position = rect.get_center()
 	control.action = action
 	control.shape_centered = false
 	var area := RectangleShape2D.new()
