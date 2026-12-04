@@ -355,7 +355,7 @@ func _draw() -> void:
 	for spike: Rect2 in stage.spikes:
 		if visible_area.intersects(spike):
 			_draw_spikes(spike)
-	if not showcase:
+	if not showcase and stage.lifts.is_empty():
 		_draw_turn_markers()
 	if stage.checkpoint != Vector2.ZERO and not showcase:
 		_draw_beacon(stage.checkpoint, checkpoint_lit, false)
