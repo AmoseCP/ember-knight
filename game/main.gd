@@ -42,17 +42,30 @@ var stage_index := 0
 var best := {}
 var sound_on := true
 var has_touch := false
+var using_gamepad := false
 var audio_started := false
 var first_button: Button
+var controls_hint: Label
 
 func _ready() -> void:
 	texture_filter = CanvasItem.TEXTURE_FILTER_NEAREST
+	if OS.has_feature("steamos") and DisplayServer.get_name() != "headless":
+		DisplayServer.window_set_mode(DisplayServer.WINDOW_MODE_FULLSCREEN)
 	_register_action("walk_left", [KEY_A, KEY_LEFT])
 	_register_action("walk_right", [KEY_D, KEY_RIGHT])
 	_register_action("leap", [KEY_SPACE, KEY_W, KEY_UP])
-	has_touch = DisplayServer.is_touchscreen_available()
+	_register_stick("walk_left", JOY_BUTTON_DPAD_LEFT, -1.0)
+	_register_stick("walk_right", JOY_BUTTON_DPAD_RIGHT, 1.0)
+	_register_joy_button("leap", JOY_BUTTON_A)
+	_register_joy_button("ui_accept", JOY_BUTTON_A)
+	_register_joy_button("ui_cancel", JOY_BUTTON_B)
+	InputMap.add_action("pause_game")
+	_register_joy_button("pause_game", JOY_BUTTON_START)
+	using_gamepad = OS.has_feature("steamos") or not Input.get_connected_joypads().is_empty()
 	if OS.has_feature("web"):
 		has_touch = bool(JavaScriptBridge.eval("matchMedia('(pointer: coarse)').matches"))
+	if OS.has_feature("steamos") and DisplayServer.get_name() != "headless":
+		DisplayServer.window_set_mode(DisplayServer.WINDOW_MODE_FULLSCREEN)
 	_load_save()
 	world = World.new()
 	add_child(world)
@@ -79,22 +92,63 @@ func _register_action(action: String, keys: Array) -> void:
 		event.physical_keycode = key
 		InputMap.action_add_event(action, event)
 
-func _unhandled_key_input(event: InputEvent) -> void:
-	if not event is InputEventKey or not event.pressed or event.echo:
-		return
-	match event.physical_keycode:
-		KEY_ESCAPE:
-			if mode == "play":
-				_pause()
-			elif mode == "pause":
-				_resume()
-			elif mode == "levels" or mode == "clear":
-				_home()
+func _register_stick(action: String, dpad: JoyButton, direction: float) -> void:
+	InputMap.action_set_deadzone(action, 0.25)
+	_register_joy_button(action, dpad)
+	var event := InputEventJoypadMotion.new()
+	event.device = -1
+	event.axis = JOY_AXIS_LEFT_X
+	event.axis_value = direction
+	InputMap.action_add_event(action, event)
+
+func _register_joy_button(action: String, button: JoyButton) -> void:
+	var event := InputEventJoypadButton.new()
+	event.device = -1
+	event.button_index = button
+	InputMap.action_add_event(action, event)
+
+func _input(event: InputEvent) -> void:
+	var gamepad: bool = (event is InputEventJoypadButton and event.pressed
+		or event is InputEventJoypadMotion and absf(event.axis_value) > 0.55)
+	if gamepad and not using_gamepad:
+		using_gamepad = true
+		if is_instance_valid(first_button) and get_viewport().gui_get_focus_owner() == null:
+			first_button.grab_focus()
+		_refresh_controls_hint()
+	elif event is InputEventKey and event.pressed and using_gamepad:
+		using_gamepad = false
+		_refresh_controls_hint()
+
+func _unhandled_input(event: InputEvent) -> void:
+	var cancel := event.is_action_pressed("ui_cancel")
+	var pause := event.is_action_pressed("pause_game")
+	if cancel or pause:
+		if mode == "play":
+			_pause()
+		elif mode == "pause":
+			_resume()
+		elif cancel and (mode == "levels" or mode == "clear"):
+			_home()
+		get_viewport().set_input_as_handled()
+	elif event is InputEventKey and event.pressed and not event.echo and event.physical_keycode == KEY_R:
+		if mode == "play" or mode == "pause":
+			_start_stage(stage_index)
 			get_viewport().set_input_as_handled()
-		KEY_R:
-			if mode == "play" or mode == "pause":
-				_start_stage(stage_index)
-				get_viewport().set_input_as_handled()
+
+func _refresh_controls_hint() -> void:
+	if not is_instance_valid(controls_hint):
+		return
+	if mode == "home":
+		if using_gamepad:
+			controls_hint.text = _say("方向键或左摇杆移动　　A 跳跃", "D-pad or left stick to move     A to jump")
+		elif has_touch:
+			controls_hint.text = _say("使用屏幕按键移动和跳跃", "Use the on-screen controls to move and jump")
+		else:
+			controls_hint.text = _say("移动 A / D 或方向键　　跳跃 空格", "Move A / D or arrows     Jump Space")
+	elif mode == "play" and stage_index == 0 and using_gamepad:
+		controls_hint.text = _say("方向键或左摇杆移动　　按住 A 跳得更高", "D-pad or left stick to move     Hold A to jump higher")
+	elif mode == "play" and HINTS.has(stage_index):
+		controls_hint.text = HINTS[stage_index][language]
 
 func _process(_delta: float) -> void:
 	if is_instance_valid(hud_progress):
@@ -164,7 +218,7 @@ func _on_clear() -> void:
 func _toggle_language() -> void:
 	language = 1 - language
 	_save()
-	_render()
+	_render(&"Language")
 
 func _toggle_sound() -> void:
 	sound_on = not sound_on
@@ -173,7 +227,7 @@ func _toggle_sound() -> void:
 		_start_audio()
 	else:
 		music.stop()
-	_render()
+	_render(&"Sound")
 
 func _start_audio() -> void:
 	audio_started = true
@@ -190,13 +244,16 @@ func _play_sfx(event: String) -> void:
 	sfx.finished.connect(sfx.queue_free)
 	sfx.play()
 
-func _render() -> void:
+func _render(preferred_focus := &"") -> void:
+	var focus_owner := get_viewport().gui_get_focus_owner()
+	var restore_focus := focus_owner != null and focus_owner.name == preferred_focus
 	for child in overlay.get_children():
 		overlay.remove_child(child)
 		child.queue_free()
 	first_button = null
 	hud = null
 	hud_progress = null
+	controls_hint = null
 	match mode:
 		"home":
 			_home_screen()
@@ -207,8 +264,11 @@ func _render() -> void:
 		"pause", "clear":
 			_play_screen()
 			_modal_screen()
-	if is_instance_valid(first_button) and not has_touch:
+	if restore_focus:
+		overlay.get_node(NodePath(preferred_focus)).grab_focus()
+	elif is_instance_valid(first_button) and (not has_touch or using_gamepad):
 		first_button.grab_focus()
+	_refresh_controls_hint()
 
 func _home_screen() -> void:
 	_box(Rect2(33, 33, 491, 445), PANEL, Color("#547771"), 13)
@@ -223,17 +283,23 @@ func _home_screen() -> void:
 	_label(_say("穿过四片险境，点亮二十座信标。", "Relight twenty beacons across four wilds."),
 		Rect2(65, 197, 424, 39), 19, MOSS)
 	_box(Rect2(65, 254, 426, 1), Color("#5b776f"))
-	_button(_say("继续 · 第 %02d 关" % (unlocked + 1), "Continue · Stage %02d" % (unlocked + 1)) if unlocked > 0 else _say("开始冒险", "Start Adventure"),
+	var play := _button(_say("继续 · 第 %02d 关" % (unlocked + 1), "Continue · Stage %02d" % (unlocked + 1)) if unlocked > 0 else _say("开始冒险", "Start Adventure"),
 		Rect2(65, 278, 426, 57), _start_stage.bind(unlocked), true)
-	_button(_say("选择关卡", "Stage Select"), Rect2(65, 347, 426, 50), _show_levels)
-	_label(_say("移动 A / D 或方向键　　跳跃 空格", "Move A / D or arrows     Jump Space") if not has_touch else _say("使用屏幕按键移动和跳跃", "Use the on-screen controls to move and jump"),
-		Rect2(66, 416, 427, 37), 16, MUTED)
+	var steam_build := OS.has_feature("steamos")
+	_button(_say("选择关卡", "Stage Select"), Rect2(65, 347, 305 if steam_build else 426, 50), _show_levels)
+	if steam_build:
+		_button(_say("退出", "Quit"), Rect2(381, 347, 110, 50), get_tree().quit)
+	controls_hint = _label("", Rect2(66, 416, 427, 37), 16, MUTED)
 	_options(650, 38)
+	var language_button := overlay.get_node("Language") as Button
+	var sound_button := overlay.get_node("Sound") as Button
+	play.focus_neighbor_top = play.get_path_to(language_button)
+	language_button.focus_neighbor_bottom = language_button.get_path_to(play)
+	sound_button.focus_neighbor_bottom = sound_button.get_path_to(play)
 
 func _level_screen() -> void:
 	_box(Rect2(34, 26, 892, 484), PANEL, Color("#527675"), 13)
 	_label(_say("选择关卡", "Stage Select"), Rect2(60, 46, 345, 49), 32, PAPER)
-	_options(625, 45)
 	for column in 4:
 		var x := 60.0 + column * 211.0
 		var zone: String = Levels.ZONES[column][language]
@@ -251,11 +317,12 @@ func _level_screen() -> void:
 			elif locked:
 				button.tooltip_text = _say("通关上一关解锁", "Clear the previous stage to unlock")
 	_button(_say("返回标题", "Back"), Rect2(60, 432, 190, 49), _home)
+	_options(625, 45)
 
 func _options(x: float, y: float) -> void:
-	_button(_say("English", "简体中文"), Rect2(x, y, 133, 42), _toggle_language, false, false, 16, false)
+	_button(_say("English", "简体中文"), Rect2(x, y, 133, 42), _toggle_language, false, false, 16).name = &"Language"
 	_button(_say("声音 开", "Sound On") if sound_on else _say("声音 关", "Sound Off"),
-		Rect2(x + 143, y, 125, 42), _toggle_sound, false, false, 16, false)
+		Rect2(x + 143, y, 125, 42), _toggle_sound, false, false, 16).name = &"Sound"
 
 func _play_screen() -> void:
 	_box(Rect2(23, 18, 914, 67), PANEL, Color("#5d767d"), 10)
@@ -284,7 +351,7 @@ func _play_screen() -> void:
 		_touch_button(_say("跳", "Jump"), "leap", Rect2(850, 449, 87, 72))
 	elif HINTS.has(stage_index):
 		_box(Rect2(24, 489, 570, 33), PANEL, Color("#5d767d"), 5)
-		_label(HINTS[stage_index][language], Rect2(36, 489, 545, 33), 14, PAPER)
+		controls_hint = _label("", Rect2(36, 489, 545, 33), 14, PAPER)
 
 func _refresh_hud() -> void:
 	if not is_instance_valid(hud):
