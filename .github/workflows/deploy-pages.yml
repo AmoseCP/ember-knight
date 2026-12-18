@@ -26,17 +26,42 @@ jobs:
       - name: Configure GitHub Pages
         uses: actions/configure-pages@v5
 
+      - uses: actions/checkout@v4
+        if: github.event_name == 'workflow_dispatch'
+        with:
+          persist-credentials: false
+
+      - name: Build the selected revision for Web
+        if: github.event_name == 'workflow_dispatch'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          editor=Godot_v4.7.2-stable_linux.x86_64
+          templates=Godot_v4.7.2-stable_export_templates.tpz
+          gh release download 4.7.2-stable --repo godotengine/godot \
+            --pattern "$editor.zip" --pattern "$templates" --dir "$RUNNER_TEMP"
+          cd "$RUNNER_TEMP"
+          echo "cadd3204e728a35d3f13adb7fd0d7902636b79f6b95c40c265eb73b6c35329e4  $editor.zip" | sha256sum -c -
+          echo "f298490b8d44d934be425a5a65a51bf15f422428b229a06a6e11d9ffea248011  $templates" | sha256sum -c -
+          unzip -q "$editor.zip"
+          unzip -jq "$templates" templates/web_nothreads_release.zip -d "$HOME/.local/share/godot/export_templates/4.7.2.stable"
+          cd "$GITHUB_WORKSPACE"
+          "$RUNNER_TEMP/$editor" --headless --import
+          "$RUNNER_TEMP/$editor" --headless --export-release Web release/web/index.html
+          cp assets/fonts/OFL-EmberSans.txt release/web/
+          mv release/web site
+
       - name: Unpack the published Web build
+        if: github.event_name == 'release'
         env:
           GH_TOKEN: ${{ github.token }}
           RELEASE_TAG: ${{ github.event.release.tag_name }}
         run: |
-          release=()
-          if [[ -n "$RELEASE_TAG" ]]; then
-            release+=("$RELEASE_TAG")
-          fi
-          gh release download "${release[@]}" --repo "$GITHUB_REPOSITORY" --pattern EmberKnight-Web.zip
+          gh release download "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" --pattern EmberKnight-Web.zip
           unzip -q EmberKnight-Web.zip -d site
+
+      - name: Check Web files
+        run: |
           test -s site/index.html
           test -s site/index.wasm
           test -s site/index.pck

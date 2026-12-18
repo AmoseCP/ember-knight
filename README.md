@@ -55,4 +55,6 @@ godot --headless --path . --export-release SteamOS release/steamos/EmberKnight.x
 
 运行 `godot --headless --path . --script res://tests/check_sky_trails.gd` 可检查菌盖载人和弹跳、飞行续航和风柱补能、第 60 关结算。
 
-发布正式 GitHub Release 时上传 `EmberKnight-Web.zip`。GitHub Actions 会将同一份 Web 构建发布到 Pages。
+手动部署时，在 GitHub Actions 中选择 **Deploy playable release to Pages → Run workflow**，选择包含修复的分支。工作流会从该分支重新导出 Web 版。单独推送代码不会更新 Pages。
+
+发布正式 GitHub Release 时上传本次重新导出的 `EmberKnight-Web.zip`。GitHub Actions 会将这份压缩包发布到 Pages。
