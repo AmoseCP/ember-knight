@@ -10,6 +10,7 @@ const GRAVITY := 1270.0
 const CAP_JUMP := 680.0
 const FLIGHT_TIME := 1.60
 const FLIGHT_SPEED := 325.0
+const CAMERA_DEAD_ZONE_X := 24.0
 const TILE_SIZE := 32
 const FLUID_SURFACE := 496.0
 const Atlas := preload("res://game/atlas.gd")
@@ -191,7 +192,8 @@ func _step(delta: float, direction: float, jump_pressed: bool, jump_released: bo
 		changed.emit()
 	else:
 		_interact(before)
-	camera_x = lerpf(camera_x, _camera_x_target(), minf(1.0, delta * 8.0))
+	# Follow only the distance beyond the dead zone, with no drift after a stop.
+	camera_x = _camera_x_target(CAMERA_DEAD_ZONE_X)
 	camera_y = lerpf(camera_y, _camera_y_target(), minf(1.0, delta * 8.0))
 
 func _update_flight(delta: float, jump_held: bool) -> void:
@@ -211,8 +213,10 @@ func _update_flight(delta: float, jump_held: bool) -> void:
 			flight_energy = maxf(0.0, flight_energy - delta)
 		velocity.y = move_toward(velocity.y, -185.0 if in_draft else -147.0, 1180.0 * delta)
 
-func _camera_x_target() -> float:
-	return clampf(feet.x - 480.0 + velocity.x * 0.38, 0.0, stage.width - 960.0)
+func _camera_x_target(dead_zone := 0.0) -> float:
+	var center_x := feet.x - 480.0
+	var target := clampf(camera_x, center_x - dead_zone, center_x + dead_zone)
+	return clampf(target, 0.0, stage.width - 960.0)
 
 func _camera_y_target() -> float:
 	return clampf(feet.y - 305.0, stage.top, 0.0)
@@ -491,7 +495,7 @@ func _draw_knight() -> void:
 	var size_on_screen := KNIGHT_FRAME_SIZE * sprite_scale
 	var origin := feet.round() - Vector2(size_on_screen * 0.5, 28.0 * sprite_scale)
 	if facing < 0:
-		draw_set_transform(Vector2(feet.x * 2.0, 0) + _camera_offset(), 0.0, Vector2(-1, 1))
+		draw_set_transform(Vector2(roundf(feet.x) * 2.0, 0) + _camera_offset(), 0.0, Vector2(-1, 1))
 	_sprite(texture, cell, KNIGHT_FRAME_SIZE, Rect2(origin, Vector2.ONE * size_on_screen))
 	draw_set_transform(_camera_offset())
 
